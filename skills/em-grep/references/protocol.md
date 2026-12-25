@@ -58,6 +58,39 @@
   否则停止——这绑定的是“当前客户端登录的本人账号”；
 - 取不到时用 `--token-file`（token 文件是明文，放用户目录，不进仓库/反馈）。
 
+## OA 内部邮件接口（只读，经 OA `/api/email`）
+
+OA 邮件不是邮件服务器 POP3/IMAP，而是泛微 e-cology 的 `email` 应用模块（SPA 路由 `/spa/email/static/index.html`）。
+以下接口均经实测（HTTPS，TLS 校验，拒绝一切 3xx 重定向）。
+
+### OA 源站与鉴权
+
+- **源站发现**：`GET <em_base>/api/passport/getinit?client_type=1`（`client_type` 取 `1`=Electron PC、`4`=Web，字符串 `pc` 会报参数错误），
+  带常规 `access_token` / `emaccesstk` 头；返回 JSON `errcode=0`，`sys_info[].sysurl` 即 OA 源站地址。
+  脚本只取其 `https://host[:port]` 源站部分；`--oa-base` 仅允许同主机同端口覆盖。
+- **OA 请求鉴权头**：直接对 OA 源站请求时带 `emheadercode: <e-mobile access_token>` 与 `userheaderuserid: <base_user_id>`，
+  e-cology 接口据此识别本人登录身份（同时接受只带这两个头，无需 OA 浏览器 Cookie）。凭证永不发往 `sysurl` 以外的源站或白名单外路径。
+
+### 只读端点与参数
+
+| 端点 | 方法 | 关键参数 | 返回与实测行为 |
+|---|---|---|---|
+| `/api/email/list/allList` | GET | `folderid`（收件箱 `0`、已发 `-1`、草稿 `-2`、已删 `-3`）、`current`（页码从 1 起）、可选 `subject`（服务端主题过滤）、`from` | `tableBean.datas` 行数组（每页固定 10 条，`pageSize` 参数被服务端忽略）、`total`、`totalPage`（实测返回 `0`）、`current`；翻页按 `current` 递增到空批次或累计达 `total`；行含 `id`、`subject`、`senddate`（`YYYY-MM-DD HH:MM:SS`）、`sendfromSpan.realName/title/showName`、`status`（`0`=未读、`1`=已读）、`hasAttachment` |
+| `/api/email/export/eml` | GET | `mailIds=<邮件ID>`（注意复数参数名 `mailIds`） | 返回 `status:"1"` 与 `downloadUrl`（形如 `/weaver/weaver.email.FileDownloadLocation?download=1&downfiletype=eml&mailId=<ID>`） |
+| `/weaver/weaver.email.FileDownloadLocation` | GET | 直接使用上一接口返回的 `downloadUrl`（必须校验同源且路径精确等于该路径） | 返回完整 RFC822 `.eml` 字节（含正文 HTML/plain 与全部附件二进制），用标准库 `email` 解析即可同时拿到正文与附件 |
+| `/api/portal/emailmenu/unreadCount` | GET | 无 | 返回 `inboxUnreadCount` 等计数（只读） |
+
+### 已读状态红线（关键实测）
+
+- `GET /api/email/view/mailView?mailId=<ID>` 与 `/api/email/view/mailContentView?mailId=<ID>`：**对未读邮件调用后会把该邮件标为已读**（实测收件箱 `inboxUnreadCount` 由 10 降到 9），因此脚本白名单**排除这两个端点**；`mailView`/`mailContentView` 所需的 `setReadStatus` 属于写接口，同样排除。
+- `/api/email/export/eml` + `FileDownloadLocation` 下载 `.eml`：**对未读邮件实测前后 `inboxUnreadCount` 不变、行 `flagSpan.labelId` 保持「未读」**，正文（`mailContent` 接口返回的是 Base64 字符串，`export/eml` 则直接给 MIME）与附件一次取全。脚本优先且仅用此通道读全文与附件。
+- `mailContentView` 返回的 `mailContent` 是 Base64 编码 HTML（本工具不使用该接口，记录仅作协议参考）。
+
+### EML 解析注意
+
+- 邮件头 Subject/From 可能是 RFC2047 编码字（`=?UTF-8?B?...?=`），需用 `email.header.decode_header` 解码；OA 内部发件人地址可能形如 `<User_...>` / `<Department_...>` 或部门名。
+- 正文取首个 `text/plain`，否则取 `text/html` 去标签（先去 `<script>`/`<style>`）并 `html.unescape`；附件按 `Content-Disposition: attachment` 或文件名提取并 `get_payload(decode=True)` 解码二进制。
+
 ## 只读边界
 
 - 只调用查询接口（会话、历史、搜索、消息详情、本地文件读取）；

@@ -463,6 +463,472 @@ def emit_json(data, args, count_text, root=None):
     print(count_text + " (use --out to write a file, or --print for an explicit display)")
 
 
+# ==================== OA 邮件（只读 REST + EML 原文件导出解析） ====================
+
+# 结构性白名单：所有 OA HTTP 请求（含文件下载 URL）只允许 GET、HTTPS、与发现的 OA 同源且路径在此集合内。
+# 绝不包含 setReadStatus / deleteEmail / send / mailView / mailContentView
+# （后两者实测会把未读邮件改为已读；EML 导出+下载实测不改已读）。
+OA_READ_PATHS = frozenset({
+    "/api/email/list/allList",
+    "/api/email/export/eml",
+    "/weaver/weaver.email.FileDownloadLocation",
+    "/api/portal/emailmenu/unreadCount",
+})
+OA_DOWNLOAD_PATH = "/weaver/weaver.email.FileDownloadLocation"
+OA_FOLDER_PRESETS = {
+    "inbox": {"folderid": "0"},
+    "sent": {"folderid": "-1"},
+    "draft": {"folderid": "-2"},
+    "deleted": {"folderid": "-3"},
+    "doing": {"waitdeal": "1"},
+    "star": {"star": "1"},
+    "inner": {"isInternal": "1"},
+    "outter": {"isInternal": "0"},
+}
+MAX_EML_BYTES = 200 * 1024 * 1024
+MAX_JSON_BYTES = 32 * 1024 * 1024
+
+
+def normalize_oa_origin(url):
+    """从服务端 sysurl 提取纯 https 源站（scheme://host[:port]），拒绝非 HTTPS 与内嵌凭据。"""
+    if not isinstance(url, str):
+        raise ProtocolError("OA sysurl is missing")
+    p = urlparse(url.strip())
+    if p.scheme != "https" or not p.hostname or not re.fullmatch(r"[A-Za-z0-9.-]+", p.hostname):
+        raise ProtocolError("OA sysurl must be a valid https URL")
+    if p.username or p.password or (p.port is not None and not (1 <= p.port <= 65535)):
+        raise ProtocolError("invalid OA sysurl authority")
+    netloc = p.hostname.lower() + (":%d" % p.port if p.port and p.port != 443 else "")
+    return "https://" + netloc
+
+
+def discover_oa_origin(em_base, token):
+    """通过 e-mobile 初始化接口的 sys_info[].sysurl 自动发现 OA 源站（不写死内网地址）。"""
+    http = EmHTTP(token, em_base)
+    d = http._request("/api/passport/getinit?client_type=1", timeout=20)
+    _errcode_ok(d)
+    infos = d.get("sys_info") or []
+    if not isinstance(infos, list):
+        raise ProtocolError("client getinit sys_info is not a list")
+    for item in infos:
+        if isinstance(item, dict) and item.get("sysurl"):
+            return normalize_oa_origin(item["sysurl"])
+    raise ProtocolError("client getinit returned no sys_info sysurl; pass --oa-base (https)")
+
+
+def _html_to_text(raw_html):
+    import html as _html
+    t = re.sub(r"(?is)<(script|style)\b[^>]*>.*?</\1>", " ", raw_html or "")
+    t = re.sub(r"(?i)<br\s*/?>", "\n", t)
+    t = re.sub(r"(?i)</(p|div|tr|li|h[1-6]|table)>", "\n", t)
+    t = re.sub(r"<[^>]+>", "", t)
+    t = _html.unescape(t).replace("\r\n", "\n").replace("\r", "\n")
+    t = re.sub(r"[ \t\u00a0]+", " ", t)
+    t = re.sub(r"\n[ \t]+", "\n", t)
+    return re.sub(r"\n{3,}", "\n\n", t).strip()
+
+
+def _mime_text_payload(part):
+    payload = part.get_payload(decode=True)
+    if payload is None:
+        raw = part.get_payload()
+        return raw if isinstance(raw, str) else ""
+    cs = (part.get_content_charset() or "").strip().lower()
+    for enc in ([cs] if cs else []) + ["utf-8", "gb18030"]:
+        try:
+            return payload.decode(enc)
+        except Exception:
+            continue
+    return payload.decode("utf-8", "replace")
+
+
+def parse_rfc822_bytes(raw):
+    """解析标准 .eml 字节：正文纯文本与附件元数据（附件字节留在 _data，由调用方剥离）。"""
+    import email as _email
+    import io as _io
+    from email import policy as _policy
+    from email.header import decode_header, make_header
+    from email.utils import parsedate_to_datetime
+
+    def dh(v):
+        if not v:
+            return ""
+        try:
+            return str(make_header(decode_header(str(v))))
+        except Exception:
+            return str(v)
+
+    msg = _email.message_from_binary_file(_io.BytesIO(raw), policy=_policy.compat32)
+    plain, html_body = "", ""
+    atts = []
+    for part in msg.walk():
+        if part.get_content_maintype() == "multipart":
+            continue
+        cd = str(part.get("Content-Disposition") or "")
+        fn = part.get_filename()
+        fn = dh(fn) if fn else ""
+        if fn or "attachment" in cd.lower():
+            data = part.get_payload(decode=True) or b""
+            atts.append({"name": fn or "unnamed", "size": len(data),
+                         "content_type": part.get_content_type(), "_data": data})
+        elif part.get_content_type() == "text/plain" and not plain:
+            plain = _mime_text_payload(part)
+        elif part.get_content_type() == "text/html" and not html_body:
+            html_body = _mime_text_payload(part)
+    body = plain.strip() or _html_to_text(html_body)
+    date_s = msg.get("Date")
+    try:
+        dt = parsedate_to_datetime(date_s)
+        date_fmt = dt.strftime("%Y-%m-%d %H:%M:%S") if dt else (date_s or "")
+    except Exception:
+        date_fmt = date_s or ""
+    return {
+        "subject": dh(msg.get("Subject")),
+        "from": dh(msg.get("From")),
+        "to": [x.strip() for x in re.split(r"[,;]", dh(msg.get("To"))) if x.strip()],
+        "cc": [x.strip() for x in re.split(r"[,;]", dh(msg.get("Cc"))) if x.strip()],
+        "date": date_fmt,
+        "body": body,
+        "attachments": atts,
+    }
+
+
+def _default_oa_transport(method, url, headers, max_bytes):
+    if method != "GET":
+        raise ProtocolError("OA transport refuses non-GET methods")
+    req = Request(url, method="GET")
+    for k, v in headers.items():
+        req.add_header(k, v)
+    with http_open(req, timeout=45) as resp:
+        chunks = []
+        total = 0
+        while True:
+            chunk = resp.read(1024 * 1024)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise ProtocolError("OA response exceeds size cap")
+            chunks.append(chunk)
+        return resp.getcode(), b"".join(chunks)
+
+
+class OaMailHTTP:
+    """OA 邮件只读客户端：仅 GET 白名单路径、仅发向发现的 OA 源站、永不改已读。"""
+
+    def __init__(self, token, uid, oa_origin, transport=None):
+        self.token = token
+        self.uid = str(uid)
+        self.oa_origin = normalize_oa_origin(oa_origin)
+        self.oa_netloc = urlparse(self.oa_origin).netloc
+        self.transport = transport or _default_oa_transport
+
+    def _validated_url(self, url):
+        p = urlparse(url)
+        if p.scheme != "https" or p.netloc.lower() != self.oa_netloc:
+            raise ProtocolError("refused OA request to non-origin or non-https URL")
+        if p.path not in OA_READ_PATHS:
+            raise ProtocolError("refused OA path outside read-only allowlist")
+        return p.path
+
+    def _get_url(self, url, max_bytes=MAX_JSON_BYTES):
+        path = self._validated_url(url)
+        headers = {
+            "emheadercode": self.token,
+            "userheaderuserid": self.uid,
+            "User-Agent": "Mozilla/5.0 E-Mobile/7.2.13",
+        }
+        try:
+            status, body = self.transport("GET", url, headers, max_bytes)
+        except ProtocolError:
+            raise
+        except Exception as exc:
+            raise ProtocolError("OA GET failed on %s: %s" % (path, exc.__class__.__name__))
+        if status != 200:
+            raise ProtocolError("OA returned HTTP %d on %s" % (status, path))
+        return body
+
+    def _api_json(self, path, params=None):
+        if path not in OA_READ_PATHS or path == OA_DOWNLOAD_PATH:
+            raise ProtocolError("refused non-JSON API path in allowlist")
+        q = urlencode(params) if params else ""
+        url = self.oa_origin + path + (("?" + q) if q else "")
+        body = self._get_url(url, MAX_JSON_BYTES)
+        try:
+            d = json.loads(body.decode("utf-8"))
+        except Exception:
+            raise ProtocolError("OA API returned non-JSON response on %s" % path)
+        if not isinstance(d, dict):
+            raise ProtocolError("OA API returned non-object JSON on %s" % path)
+        if str(d.get("status")) not in ("1", "True", "true") and "errcode" not in d and path != "/api/portal/emailmenu/unreadCount":
+            msg = str(d.get("msg") or d.get("errmsg") or "").replace(self.token, "<redacted>")[:120]
+            raise ProtocolError("OA API status not ok on %s: %s" % (path, msg))
+        return d
+
+    def list_page(self, base_params, page):
+        p = dict(base_params)
+        p["current"] = int(page)
+        d = self._api_json("/api/email/list/allList", p)
+        tb = d.get("tableBean")
+        if not isinstance(tb, dict):
+            raise ProtocolError("OA allList response missing tableBean")
+        return tb
+
+    def fetch_eml_bytes(self, mail_id):
+        if not re.fullmatch(r"[0-9]{1,20}", str(mail_id)):
+            raise SystemExit("mail id must be digits")
+        d = self._api_json("/api/email/export/eml", {"mailIds": str(mail_id)})
+        dl = d.get("downloadUrl")
+        if not isinstance(dl, str) or not dl:
+            raise ProtocolError("OA export returned no downloadUrl for mail %s" % mail_id)
+        full = dl if dl.startswith("https://") else self.oa_origin + (dl if dl.startswith("/") else "/" + dl)
+        self._validated_url(full)
+        return self._get_url(full, MAX_EML_BYTES)
+
+
+def _row_sender_name(row):
+    sfs = row.get("sendfromSpan")
+    if isinstance(sfs, dict):
+        for k in ("showName", "realName", "title", "name"):
+            v = sfs.get(k)
+            if isinstance(v, str) and v.strip():
+                return v.strip()
+        return str(sfs.get("email") or sfs.get("userId") or "")
+    return str(sfs or "")
+
+
+def normalize_mail_row(row):
+    st = str(row.get("status"))
+    is_read = (st == "1") if st in ("0", "1") else None
+    has_att = row.get("hasAttachment")
+    att_flag = bool(has_att) if isinstance(has_att, bool) else str(has_att or "0") not in ("", "0", "None")
+    return {
+        "mail_id": str(row.get("id") or ""),
+        "subject": str(row.get("subject") or ""),
+        "from": _row_sender_name(row),
+        "date": str(row.get("senddate") or ""),
+        "is_read": is_read,
+        "folder_id": str(row.get("folderid") or ""),
+        "has_attachment": att_flag,
+        "is_internal": bool(row.get("isInternal") == 1 or str(row.get("isInternal")) == "1"),
+        "starred": bool(row.get("starred") == 1 or str(row.get("starred")) == "1"),
+        "waitdeal": bool(row.get("waitdeal") == 1 or str(row.get("waitdeal")) == "1"),
+    }
+
+
+def _validate_attach_dir(path_str, root):
+    text = str(path_str)
+    if os.name == "nt":
+        if text.startswith("\\"):
+            raise SystemExit("--save-attachments must not be a UNC path")
+        drive, rest = os.path.splitdrive(text)
+        if not drive or not re.fullmatch(r"[A-Za-z]:", drive) or ":" in rest or not text.startswith(drive + "\\"):
+            raise SystemExit("--save-attachments must be an absolute local drive path like C:\\dir")
+        import ctypes
+        if ctypes.windll.kernel32.GetDriveTypeW(drive + "\\") not in (2, 3):
+            raise SystemExit("--save-attachments must be on a local fixed or removable drive (not a network share)")
+    if _has_reparse_in_path(text):
+        raise SystemExit("--save-attachments must not traverse a link or junction")
+    target = Path(text).resolve()
+    skill = _SKILL_DIR.resolve()
+    if target == skill or skill in target.parents or (root and _inside(root, target)):
+        raise SystemExit("--save-attachments must not be inside the skill or client data directory")
+    if not target.exists():
+        if not target.parent.is_dir():
+            raise SystemExit("--save-attachments parent directory does not exist")
+        target.mkdir()
+    if not target.is_dir():
+        raise SystemExit("--save-attachments is not a directory")
+    return target
+
+
+def _save_mail_attachments(atts, mail_id, out_dir):
+    saved = []
+    for a in atts:
+        data = a.get("_data") or b""
+        raw_name = re.split(r"[\\/]", a.get("name") or "unnamed")[-1].rstrip(" .") or "unnamed"
+        safe_name = re.sub(r'[<>:"|?*\x00-\x1f]', "_", raw_name)[:120]
+        fname = "m%s_%s" % (mail_id, safe_name)
+        dest = out_dir / fname
+        i = 1
+        stem, ext = os.path.splitext(fname)
+        while dest.exists():
+            dest = out_dir / ("%s_%d%s" % (stem, i, ext))
+            i += 1
+        with open(str(dest), "xb") as f:
+            f.write(data)
+        saved.append(str(dest))
+    return saved
+
+
+def cmd_mail(args, root, base, transport=None):
+    """OA 邮件入口（纯 HTTP，不建 XMPP，不挤客户端在线；默认本地 base.json token，绝不改已读）。"""
+    for dval in (args.start, args.end):
+        if dval:
+            parse_day(dval)
+    if args.max < 1 or args.body_limit < 1:
+        raise SystemExit("--max and --body-limit must be > 0")
+    if args.folder not in OA_FOLDER_PRESETS and args.folderid is None:
+        raise SystemExit("--folder must be one of %s (or pass --folderid)" % ",".join(sorted(OA_FOLDER_PRESETS)))
+    base_params = dict(OA_FOLDER_PRESETS.get(args.folder, {}))
+    if args.folderid is not None:
+        if not re.fullmatch(r"-?[0-9]{1,12}", str(args.folderid)):
+            raise SystemExit("--folderid must be an integer")
+        base_params = {"folderid": str(args.folderid)}
+    if args.subject:
+        base_params["subject"] = args.subject
+    if args.sender:
+        base_params["from"] = args.sender
+
+    if args.token_file or args.cdp:
+        api_host = urlparse(base).hostname
+        api_port = urlparse(base).port or 443
+        token = get_token(args, root, base, api_host, api_port)
+    else:
+        token = client_access_token(root, base)
+        if not token:
+            raise SystemExit("no local current access_token; pass --token-file or --cdp")
+    uid = client_identity(root, base)[1]
+    if not uid:
+        raise SystemExit("cannot determine current logged-in user id")
+
+    reported = discover_oa_origin(base, token)
+    oa_origin = normalize_oa_origin(args.oa_base) if args.oa_base else reported
+    if args.oa_base and urlparse(oa_origin).netloc.lower() != urlparse(reported).netloc.lower():
+        raise SystemExit("--oa-base must have the same host as the client-reported OA sysurl")
+
+    oa = OaMailHTTP(token, uid, oa_origin, transport=transport)
+    ids_arg = (args.mail_ids or "").strip()
+    kw = (args.keyword or args.target or "").strip().lower()
+    partial = False
+    listed_count = None
+    total_server = None
+    scanned_bodies = 0
+    parsed_items = []
+
+    if ids_arg:
+        ids = [x.strip() for x in ids_arg.split(",") if x.strip()]
+        for mid in ids:
+            if not re.fullmatch(r"[0-9]{1,20}", mid):
+                raise SystemExit("--id entries must be numeric mail IDs")
+        use_ids = ids[:args.max]
+        if len(ids) > args.max:
+            partial = True
+        for mid in use_ids:
+            parsed = parse_rfc822_bytes(oa.fetch_eml_bytes(mid))
+            parsed["mail_id"] = mid
+            parsed_items.append(parsed)
+            scanned_bodies += 1
+        mode_name = "ids"
+        if args.keyword or args.start or args.end or args.mail_status:
+            print("note: --id mode fetches exact IDs; keyword/date/status filters are ignored", file=sys.stderr)
+    else:
+        rows_all = []
+        seen_ids = set()
+        total_pages = None
+        page = 1
+        stopped_by_max = False
+        pagination_anomaly = False
+        while len(rows_all) < args.max:
+            req_page = page
+            tb = oa.list_page(base_params, req_page)
+            tv = tb.get("total")
+            pv = tb.get("totalPage")
+            if total_server is None and isinstance(tv, int) and not isinstance(tv, bool):
+                total_server = tv
+            if total_pages is None and isinstance(pv, int) and not isinstance(pv, bool) and pv > 0:
+                total_pages = pv
+            cv = tb.get("current", req_page)
+            cur_echo = cv if isinstance(cv, int) and not isinstance(cv, bool) else -1
+            if cur_echo != req_page:
+                pagination_anomaly = True
+            batch = tb.get("datas") if isinstance(tb.get("datas") or [], list) else []
+            new_rows = []
+            for r in batch or []:
+                if not isinstance(r, dict):
+                    continue
+                rid = str(r.get("id") or "")
+                if rid and rid in seen_ids:
+                    continue
+                if rid:
+                    seen_ids.add(rid)
+                new_rows.append(r)
+            rows_all.extend(new_rows)
+            reached_total = total_server is not None and len(rows_all) >= total_server
+            more_pages = False if reached_total else ((req_page < total_pages) if total_pages else bool(batch))
+            page = req_page + 1
+            if batch and not new_rows and more_pages:
+                pagination_anomaly = True
+                break
+            if not batch or not more_pages:
+                break
+            if len(rows_all) >= args.max:
+                stopped_by_max = True
+                break
+        partial = stopped_by_max or pagination_anomaly
+        listed_count = len(rows_all)
+
+        filtered = []
+        for row in rows_all:
+            nr = normalize_mail_row(row)
+            if not args.body and kw and kw not in nr["subject"].lower() and kw not in nr["from"].lower():
+                continue
+            if args.sender and args.sender.lower() not in nr["from"].lower():
+                continue
+            if args.mail_status == "unread" and nr["is_read"] is not False:
+                continue
+            if args.mail_status == "read" and nr["is_read"] is not True:
+                continue
+            ds = nr["date"][:10]
+            if (args.start or args.end) and (not ds or (args.start and ds < args.start) or (args.end and ds > args.end)):
+                continue
+            filtered.append((row, nr))
+
+        if not args.body:
+            use = filtered[:args.max]
+            if len(filtered) > len(use):
+                partial = True
+            out_rows = [nr for _, nr in use]
+            meta = {"count": len(out_rows), "mode": "list", "folder": args.folder if args.folderid is None else "custom",
+                    "folder_id": base_params.get("folderid"), "listed": listed_count, "total_server": total_server,
+                    "partial": partial, "pagination_anomaly": pagination_anomaly}
+            emit_json({"mails": out_rows, "meta": meta}, args,
+                      "mail results: %d (listed %d, partial=%s)" % (len(out_rows), listed_count, partial), root)
+            return
+
+        candidates = filtered[:args.body_limit]
+        if len(filtered) > args.body_limit:
+            partial = True
+        for _, nr in candidates:
+            parsed = parse_rfc822_bytes(oa.fetch_eml_bytes(nr["mail_id"]))
+            scanned_bodies += 1
+            hay = (nr["subject"] + " " + parsed.get("body", "") + " " + nr["from"]).lower()
+            if kw and kw not in hay:
+                continue
+            parsed["mail_id"] = nr["mail_id"]
+            parsed["is_read"] = nr["is_read"]
+            parsed_items.append(parsed)
+            if len(parsed_items) >= args.max:
+                partial = True
+                break
+        mode_name = "body"
+
+    save_dir = _validate_attach_dir(args.save_attachments, root) if args.save_attachments else None
+    out_rows = []
+    for item in parsed_items:
+        m = {k: v for k, v in item.items() if k != "attachments"}
+        raw_atts = item.get("attachments") or []
+        m["attachments"] = [{"name": a["name"], "size": a["size"], "content_type": a["content_type"]} for a in raw_atts]
+        if save_dir and raw_atts:
+            m["saved_attachments"] = _save_mail_attachments(raw_atts, item["mail_id"], save_dir)
+        out_rows.append(m)
+    meta = {"count": len(out_rows), "mode": mode_name, "folder": args.folder if args.folderid is None else "custom",
+            "folder_id": base_params.get("folderid"), "listed": listed_count, "total_server": total_server,
+            "scanned_bodies": scanned_bodies, "partial": partial}
+    emit_json({"mails": out_rows, "meta": meta}, args,
+              "mail results: %d (mode=%s, partial=%s)" % (len(out_rows), mode_name, partial), root)
+
+
 def cmd_local(args):
     root = resolve_root(args.root)
     base = trusted_base(root, args.base)
@@ -1168,7 +1634,7 @@ def parse_day(value, end=False):
 
 def main():
     ap = argparse.ArgumentParser(description="em-grep - e-mobile 7 reader (read-only)")
-    ap.add_argument("cmd", choices=["local", "convs", "history", "search", "msgget", "creds"])
+    ap.add_argument("cmd", choices=["local", "convs", "history", "search", "msgget", "creds", "mail"])
     ap.add_argument("--root", default=None, help="client data directory (must be under %%APPDATA%%)")
     ap.add_argument("--base", default=None, help="same HTTPS host and port as the client login record")
     ap.add_argument("--token-file", default=None)
@@ -1186,7 +1652,16 @@ def main():
     ap.add_argument("--page", type=int, default=1)
     ap.add_argument("--page-size", type=int, default=20)
     ap.add_argument("--all", action="store_true", help="page through results")
-    ap.add_argument("--max", type=int, default=500, help="cap for --all (must be > 0)")
+    ap.add_argument("--max", type=int, default=500, help="cap for --all or mail result/scan count (must be > 0)")
+    ap.add_argument("--oa-base", default=None, help="mail only: same-host https OA origin override")
+    ap.add_argument("--folder", default="inbox", help="mail folder preset (inbox/sent/draft/deleted/doing/star/inner/outter)")
+    ap.add_argument("--folderid", default=None, help="mail: explicit folder id override")
+    ap.add_argument("--id", dest="mail_ids", default=None, help="mail: comma-separated mail IDs to fetch full EML content")
+    ap.add_argument("--body", action="store_true", help="mail: also download/parse EML bodies for keyword/full-text")
+    ap.add_argument("--body-limit", type=int, default=50, help="mail --body: max EML bodies to download and scan (default 50)")
+    ap.add_argument("--subject", default="", help="mail: server-side subject filter")
+    ap.add_argument("--status", dest="mail_status", choices=["read", "unread"], default=None, help="mail: read status filter")
+    ap.add_argument("--save-attachments", default=None, help="mail full/body mode: directory to save attachments (no overwrite)")
     args = ap.parse_args()
 
     if args.max <= 0 or args.page < 1 or args.page_size < 1:
@@ -1219,6 +1694,9 @@ def main():
     root = resolve_root(args.root)
     validate_out_path(args.out, root)
     base = trusted_base(root, args.base)
+    if args.cmd == "mail":
+        cmd_mail(args, root, base)
+        return
     api_host = urlparse(base).hostname
     api_port = urlparse(base).port or 443
     token = get_token(args, root, base, api_host, api_port)
