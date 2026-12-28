@@ -29,7 +29,7 @@ compatibility: Windows 10/11；64 位 Windows PowerShell 5.1 或 PowerShell 7；
 
 脚本运行前读 [安全与执行要点](references/pitfalls.md)；编制清单时读 [清单格式与操作方法](references/plan-format.md)。识别本例相关家族或补充取证来源时，按需读 [识别线索](references/known-threats.md) 和 [案例经过](references/case-history.md)。疑似非自愿挖矿，或发现仿冒服务、可疑包装器与异常载荷时，先读 [挖矿伪装形态线索](references/known-threats.md#挖矿伪装形态线索)。只做清理前后审计、或需要审计第三方工具（HiBit/Geek 等）的清理时，按本文件「清理前后快照与差异」执行。
 
-目标机只有 WinRM、且 PowerShell 低于 5.1 时，见本文件「仅 WinRM / PowerShell 2.0」一节；完整采集器不能在该环境运行。目标机不能在本机运行采集器、只能从分析机经 SMB、远程注册表或 SCM 读取时，读 [远程只读取证](references/remote-forensics.md)；先建立已认证的 IPC$ 会话，通道建立归 `win-remote`。
+目标机只有 WinRM、且 PowerShell 低于 5.1 时，见本文件「仅 WinRM / PowerShell 2.0」一节；完整采集器不能在该环境运行。目标机不能在本机运行采集器、只能从分析机经 SMB、远程注册表或 SCM 读取时，读 [远程只读取证](references/remote-forensics.md)；先建立已认证的 IPC$ 会话，通道建立归 `win-remote`。目标机只有 VNC 可达（或 WinRM 认证被策略拒绝）时，可经 `win-remote` 的 VNC 一次性引导持久命令桥在目标用户提权会话执行（首次远端使用先 `--ping` 与只读短命令核验身份与退出码透传）；执行与回传纪律、火绒/金山毒霸拦截边界见 [远程只读取证](references/remote-forensics.md)「VNC 可达时的本地执行与回传约束」。
 
 登录/启动缓慢、周期调用系统工具或资源堆积时按需读 [性能与资源取证](references/performance-forensics.md)。通用方法可复用，未完成验证的归因链或软件关联不收录为技能案例。
 
@@ -77,7 +77,7 @@ OutDir 必须尚不存在，防止覆盖证据（-Resume 时除外）。首次�
 采集退出码：0 = 已启用类别在声明范围内无错误/截断；1 = 采集错误（含任一产物哈希失败或状态写入失败）；2 = 预算截断（PARTIAL）、非提权，或脚本内可判断的前置拒绝（OutDir 已存在、正则无效、续采身份/参数/哈希不符）。DONE 只表示执行到收尾，不代表结果干净，DONE 目录内仍可能有 ERROR/PARTIAL。状态分别记录未启用、无命中、完成、部分和错误；预算命中（记录数、字节数、raw 未保留）标记 PARTIAL，默认关闭的可选模块不单独导致退出码 2。PowerShell 错误和 DNS 原生命令非零退出码均进入对应类别错误，先处理错误，不能把空结果当成没有驻留。单项缺陷（属性缺失、受保护注册表不可读、fltmc 未提权）写入该类别 `itemErrors` 与证据中的 `# ITEM ERROR` 行，不把整段判为 ERROR；逐项防御已覆盖服务、驱动、执行痕迹与安全状态；01/07/08 等直接枚举类别中不可读的项会使该段 ERROR，需按错误处理后重采。整段错误仍按采集错误处理。
 
 手工补查按线索选择：
-- 浏览器历史与下载链、实际文件及签名、推广日志与配置。数据库正在使用时采用一致性快照；仅复制单个 SQLite 主文件可能遗漏 WAL 数据。
+- 浏览器历史与下载链、实际文件及签名、推广日志与配置。数据库正在使用时先取一致性快照；`scripts/browser-downloads-extract.py` 可在分析机上离线批量提取下载 URL 直链/跳转链、来源页与访问记录（只读；主库与 `-wal`/`-shm` 只是依次复制到临时目录，非原子快照；遇到非标准 SQLite 头如私有加密历史库会明确报 `non-standard-sqlite` 并以退出码 2 提示覆盖不完整，绝不当作“0 下载”）。
 - 浏览器主页/扩展强制策略、扩展清单和权限；系统代理与 DNS 配置。
 - 未加载用户配置单元、其他用户卸载项与启动目录。提权不会自动加载所有用户配置。
 - COM 注册各视图、BHO 的 CLSID、菜单项实际引用；不要只看子键名。
@@ -152,7 +152,7 @@ Chromium/CEF 日志行首是 `[MMDD/HHMMSS]`，不含年份；锁屏页 URL 里�
 
 主页与搜索恢复单独手工执行：先导出 HKCU/HKLM 的 Main、SearchScopes 及 32/64 位两视图，记录变更前的实际值和生效范围（浏览器、用户配置单元、企业策略），再把值改回变更前的原值并删除推广项。原值不可得时记录缺口并由用户确认替代值，不能把 about:blank 或 Bing 当作通用默认值；策略来自域或管理端时先确认来源，不直接改用户值。脚本不修改浏览器配置。
 
-默认将删不掉的文件记为错误，不推断原因。只有确认来源、用户同意重启且重启后删除获准时使用 `-ScheduleLockedFiles`。脚本先备份 Session Manager 键，原样保留既有 `PendingFileRenameOperations`（既有条目对其他程序有效，不覆盖、不清空；条目数为奇数时停止并转人工）；每个删除登记为“`\??\` + 源路径”与空目标一对，空目标表示删除；目录也要登记，并按从深到浅追加。写入后立即读回并比较完整列表，只有核验通过的项才记 PENDING 并请求重启，登记失败记 ERROR。重启后复核值已清空或不再包含这些项，且文件/目录确实消失；只满足一项仍按残留或登记未完成处理。文件删除不提供自动恢复；重要数据先另行备份。
+默认将删不掉的文件记为错误，不推断原因。只有确认来源、用户同意重启且重启后删除获准时使用 `-ScheduleLockedFiles`。脚本先备份 Session Manager 键，原样保留既有 `PendingFileRenameOperations`（既有条目对其他程序有效，不覆盖、不清空；条目数为奇数时停止并转人工）；每个删除登记为“`\??\` + 源路径”与空目标一对，空目标表示删除；目录也要登记，并按从深到浅追加。写入后立即读回并比较完整列表，只有核验通过的项才记 PENDING 并请求重启，登记失败记 ERROR。重启前把多个批次声明计划的 `paths` 与实际登记的 PENDING 集合做一次离线包含关系审计，确认 0 越界再交用户安排重启（可直接用 `scripts/audit-pending-reboot.py`：读 `results.json` 的 PENDING 项和/或 `--pending-list` 外部路径清单，先用 Windows 路径语义归一化 `..` 段防前缀逃逸，拒绝盘符根/宽泛系统根计划，支持 `--forbid-substring` 保护业务目录；退出码 0 且 `VERDICT = PASS` 才算通过，输入缺失或无 `results.json` 返回 2 不放行）。重启后复核值已清空或不再包含这些项，且文件/目录确实消失；只满足一项仍按残留或登记未完成处理。文件删除不提供自动恢复；重要数据先另行备份。
 
 ## 6. 复核与恢复状态
 
@@ -238,8 +238,11 @@ scripts/unprotect.ps1：按清单拆自保护。
 scripts/cleanup-residue.ps1：按清单清残留。
 scripts/verify-clean.ps1：按清单和证据复核。
 scripts/common.ps1：清单、路径、备份、身份与结果辅助。
+scripts/prefetch-mam-extract.py：分析机离线解压 `MAM` Prefetch 并提取 `.exe` 路径（支持 `\VOLUME{GUID}` 映射盘符，只读）。
+scripts/audit-pending-reboot.py：重启前审计 `results.json` 的 PENDING 目标或 `--pending-list` 外部路径清单是否全部落在声明计划 `paths` 内（防 `..` 逃逸、宽泛系统根计划与保留目录误删；空/缺失输入返回退出码 2）。
+scripts/browser-downloads-extract.py：分析机离线提取 Chromium 下载链与访问记录；非标准/加密历史库明确标记并返回退出码 2。
 scripts/bounded-probes.ps1 / bounded-worker.ps1：受限只读工作进程（目录、哈希、文本与 07 段外壳/COM 注册表枚举），超时保留已写出的结果并标 PARTIAL。
 references/plan.example.json：占位化的清单示例，不能直接在本机执行。
-references/remote-forensics.md：SMB/远程注册表/SCM 只读通道的覆盖范围与判定。
+references/remote-forensics.md：SMB/远程注册表/SCM 只读通道的覆盖范围与判定，以及仅 VNC 可达时的本地执行/回传约束与杀软拦截边界。
 references/detection-list.md：案件证据到检测名单类型的映射、误报与部署规则。
-tests/run-tests.ps1：回归检查。以临时夹具和模拟系统接口为主；个别用例只读枚举本机计划任务，或以无效参数运行采集器入口，均不修改系统状态。
+tests/run-tests.ps1：回归检查（含调用 `tests/pup-helper-scripts-tests.py` 覆盖上述 3 个 Python 辅助脚本）。以临时夹具和模拟系统接口为主；个别用例只读枚举本机计划任务，或以无效参数运行采集器入口，均不修改系统状态。

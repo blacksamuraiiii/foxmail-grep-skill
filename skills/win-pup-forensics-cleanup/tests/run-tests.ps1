@@ -474,6 +474,18 @@ Test-Case 'pending-write-mismatch-is-error' {
     Assert (@($result.summary.results | Where-Object status -eq 'PENDING').Count -eq 0) 'Unregistered deletion reported as PENDING'
     Assert (@($result.summary.results | Where-Object status -eq 'ERROR').Count -eq 1) 'Failed registration not reported as ERROR'
 }
+Test-Case 'pup-helper-python-scripts' {
+    $python = Get-Command python -ErrorAction SilentlyContinue
+    Assert ($null -ne $python) 'Python 3 is required for the helper regression tests'
+    $savedPreference = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        $output = & $python.Source (Join-Path $PSScriptRoot 'pup-helper-scripts-tests.py') 2>&1
+        $code = $LASTEXITCODE
+    } finally { $ErrorActionPreference = $savedPreference }
+    Write-Host ($output -join "`n")
+    Assert ($code -eq 0) ('pup helper tests failed: ' + ($output -join '; '))
+}
 [IO.File]::WriteAllText((Join-Path $run 'test-results.json'),(@($results.ToArray())|ConvertTo-Json -Depth 6),[Text.Encoding]::UTF8)
 Write-Host "Test results: $run"
 if (@($results | Where-Object { -not $_.passed }).Count) { exit 1 }

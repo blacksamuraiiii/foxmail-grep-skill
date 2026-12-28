@@ -15,7 +15,7 @@
 | registryValues | key、name、expectedData；name 空串表示默认值；以原始未展开的数据比较 |
 | services / drivers | name、expectedPath；expectedPath 必须复制注册表 ImagePath 原值，不能复制已展开的 CIM 路径代替 |
 | tasks | path、name、expectedActions；只支持 Exec 动作（Execute 空格 Arguments），多个动作用“ ; ”连接，无参数时保留末尾空格；ComHandler 等非 Exec 任务需人工处置 |
-| processes | path；只终止可读取且精确匹配此路径的进程，执行前复查身份；paths 与 processes 一样受 allowedRoots 约束 |
+| processes | path；只终止可读取且精确匹配此路径的进程，执行前复查身份；paths 与 processes 一样受 allowedRoots 约束。**严禁填 `svchost.exe`（含 System32 与 SysWOW64）等系统共享宿主进程路径**——匹配按 `ExecutablePath` 终止所有同路径进程，填共享宿主会终止全机系统服务实例；寄生服务只走 `services`/`svchostGroups` |
 | svchostGroups | name、expectedMembers；成员必须全部在 services 清单，不删除正常共享组 |
 | reviewContext | id、phase=baseline/final、notBefore；每轮生成不同 id，以带时区的 ISO 8601 时间标记本轮复核起点 |
 | manualChecks | name、status、evidence、reviewedAt、phase、contextId；phase 和 contextId 必须匹配本轮 reviewContext，初始用 SKIP |
