@@ -17,7 +17,17 @@
 - **推装时间线**：查 `%TEMP%` 与下载目录里近期的安装包。`collect-lite-ps2.ps1` 的 `recent-temp-installers` 只扫 `%TEMP%` 第一层的 `*.exe`/`*.tmp`/`*.msi`（默认 180 天内、最多 100 项、不提示截断），只给路径、大小与文件修改时间（`LastWriteTime`），**不含产品名与签名**，需要另读 `(Get-Item).VersionInfo` 与 `Get-AuthenticodeSignature`；zip、子目录与其他用户的 TEMP 需另查。按修改时间排序可重建推装节奏（窗口按案件时间范围调整）；产品名常形如「XX 服务组件」，仅作发现线索，不作匹配或删除依据（`CompanyName` 常为空，来源身份以签名主体为准）。安装包仍在而程序不在，可能是已卸载、未装完，或从未执行，需用 Prefetch、执行痕迹或卸载项区分。
 - **弹窗投放**：厂商数据目录下常有 `Pop`、`Wnd`、`Log` 一类子目录与近期图片文件（弹窗素材或截图）；看最近时间并逐张看内容，判断清理前是否仍在投放，记录目录与最近时间作为复查基线。
 - **双击异常**：用户报「打开方式」弹出陌生程序、关联错乱或双击无反应时，按 [外壳与 COM 寄生](shell-hijack.md) 走关联/ProgID/外壳扩展/宿主模块四个面；进程表与卸载项都干净不能排除这类形态。
-- **主页/搜索**：核对用户级与机器级（HKCU、HKLM 与 `HKLM\SOFTWARE\Wow6432Node`）的 `Start Page`，同时看渠道号参数；SearchScopes 的采集范围见 SKILL 的降级采集说明。只看用户级会漏掉机器级写入。
+- **主页/搜索**：核对用户级与机器级（HKCU、HKLM 与 `HKLM\SOFTWARE\Wow6432Node`）的 `Start Page`，同时看渠道号参数；SearchScopes 的采集范围见 SKILL 的降级采集说明。只看用户级会漏掉机器级写入。劫持改值要 Start Page、`Default_Page_URL`、SearchScopes 三处一起核对，只改一处会被另两处还原；同一劫持家族在不同机器可能落不同域名（如实案分别观测到 `hao.360.com` 与 `hao.360.cn`），按实际观测值记录。
+- **IE COM 控件**：`{0002DF01-…}` 的 `LocalServer32` 三层核对（HKLM 64/32 位 + HKCU 覆盖）见 [外壳与 COM 寄生](shell-hijack.md)「IE COM 控件劫持（LocalServer32）」；主页三视图干净不能排除 COM 层被改。
+
+## 空壳持久化线索
+
+卸载器只删自己登记的文件；数据目录、追踪键与以下持久化残留不会被带走，且部分形态在常规清单里看不出异常（孤儿驱动根本不在服务清单，空壳服务要看 `ServiceDll` 才知悬空）：
+
+- **svchost 寄生空壳服务**：`ImagePath` 为 `svchost.exe -k <共享组>` 而 `Parameters\ServiceDll` 指向已删除目录的 DLL。仅删文件不清服务注册，SCM 仍保留服务对象；共享组（netsvcs 等）不可整组删除，只精确移除成员（先备份、读回校验成员数与类型）。
+- **注册键缺失的孤儿运行驱动**：WMI 中仍 Running、注册键已删、`drivers\` 下遗留 `.removed`/`.sys.<数字>`/`.old` 改名文件。注册键已缺失的驱动不出现在服务清单，须同时核对 WMI、`fltmc filters/instances`、SCM 与注册表；重启即消失，不在运行中硬删。
+- **前轮清理的半成品**：计划任务动作被改写成 `by user disabled /autorun --from=task` 但任务仍 Registered/Ready；卸载器 RunOnce（如指向 `%TEMP%` 批处理）；PendingFileRenameOperations 中前轮登记项。按「前轮已做一半」处理，保留 pending 列表不覆盖，重启后再清。
+- **纯数据残留**：无卸载项、无服务、无 COM 注册，只有目录与零散注册表值（如推装组件目录族）。0 COM 注册命中即纯数据残留，删除不影响 Explorer；归属用组件日志对产品数据目录的直接引用定性，键名规律只作候选。
 
 ## 锁屏/屏保广告线索
 

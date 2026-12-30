@@ -150,7 +150,7 @@ Chromium/CEF 日志行首是 `[MMDD/HHMMSS]`，不含年份；锁屏页 URL 里�
 
 注册表通用坑（细目见 [安全与执行要点](references/pitfalls.md)）：键名可能带前导/尾随空格（shell 扩展常见），删除前先枚举真实名，不 trim 后拼路径；注册表路径**一律 `-LiteralPath`**，裸 `*` 会被 provider 当通配、`-Recurse` 会连带删同级键；`winreg` 访问掩码必须 `KEY_READ | KEY_WOW64_*`，只传 WOW64 标志会让 `OpenKey` 抛 `[WinError 5]`。
 
-主页与搜索恢复单独手工执行：先导出 HKCU/HKLM 的 Main、SearchScopes 及 32/64 位两视图，记录变更前的实际值和生效范围（浏览器、用户配置单元、企业策略），再把值改回变更前的原值并删除推广项。原值不可得时记录缺口并由用户确认替代值，不能把 about:blank 或 Bing 当作通用默认值；策略来自域或管理端时先确认来源，不直接改用户值。脚本不修改浏览器配置。
+主页与搜索恢复单独手工执行：先导出 HKCU/HKLM 的 Main、SearchScopes 及 32/64 位两视图（Main 含 Start Page、Default_Page_URL 三处一起核对，只改一处会被另两处还原），记录变更前的实际值和生效范围（浏览器、用户配置单元、企业策略），再把值改回变更前的原值并删除推广项。原值不可得时记录缺口并由用户确认替代值，不能把 about:blank 或 Bing 当作通用默认值；策略来自域或管理端时先确认来源，不直接改用户值。脚本不修改浏览器配置。
 
 默认将删不掉的文件记为错误，不推断原因。只有确认来源、用户同意重启且重启后删除获准时使用 `-ScheduleLockedFiles`。脚本先备份 Session Manager 键，原样保留既有 `PendingFileRenameOperations`（既有条目对其他程序有效，不覆盖、不清空；条目数为奇数时停止并转人工）；每个删除登记为“`\??\` + 源路径”与空目标一对，空目标表示删除；目录也要登记，并按从深到浅追加。写入后立即读回并比较完整列表，只有核验通过的项才记 PENDING 并请求重启，登记失败记 ERROR。重启前把多个批次声明计划的 `paths` 与实际登记的 PENDING 集合做一次离线包含关系审计，确认 0 越界再交用户安排重启（可直接用 `scripts/audit-pending-reboot.py`：读 `results.json` 的 PENDING 项和/或 `--pending-list` 外部路径清单，先用 Windows 路径语义归一化 `..` 段防前缀逃逸，拒绝盘符根/宽泛系统根计划，支持 `--forbid-substring` 保护业务目录；退出码 0 且 `VERDICT = PASS` 才算通过，输入缺失或无 `results.json` 返回 2 不放行）。重启后复核值已清空或不再包含这些项，且文件/目录确实消失；只满足一项仍按残留或登记未完成处理。文件删除不提供自动恢复；重要数据先另行备份。
 

@@ -88,7 +88,7 @@ Svchost 组成员通常位于父键的同名 REG_MULTI_SZ 值。先核对全部�
 
 外壳扩展的子键名可能是产品名，CLSID 存在默认值；IconHandler 也可能直接保存 CLSID。解析 COM 时保留用户覆盖与两个视图，32 位 BHO 不能固定读取 64 位服务器。当前用户的 32 位物理 COM 根位于 Classes\WOW6432Node\CLSID，不能套用 HKLM 的兼容别名路径。
 
-复核脚本读取任务动作要防御属性缺失：Get-ScheduledTask 的动作对象里 ComHandler 类型没有 Execute 属性，直接取属性会让整面扫描报 ERROR；内置任务中这类动作占比很高。先判断属性是否存在，或按 CimClass 与动作类型分类处理，不能让单个对象形态拖垮整轮复核。处置侧遇到非 Exec 动作直接报错并转人工，不猜测命令。
+复核脚本读取任务动作要防御属性缺失：Get-ScheduledTask 的动作对象里 ComHandler 类型没有 Execute 属性，直接取属性会让整面扫描报 ERROR；内置任务中这类动作占比很高（实案一次复核 146 个内置任务中 79 个是 ComHandler）。先判断属性是否存在，或按 CimClass 与动作类型分类处理，不能让单个对象形态拖垮整轮复核。处置侧遇到非 Exec 动作直接报错并转人工，不猜测命令。
 
 不要为证明“干净”整树递归扫描 Classes\CLSID：三处合计数万键，逐个 Test-Path/GetValue 要几十分钟。只解析实际被引用的 CLSID——BHO 列表与各 shellex 叶子的默认值，覆盖面相同。
 
@@ -147,3 +147,14 @@ Word 输出调用当前可用的文档技能，并按其要求渲染检查。指
 受保护的注册表键写入被拒时，记录访问结果、停止试写、转人工或管理端处理；不要反复尝试、不要取得整树所有权，也不要凭一次失败归因到某个具体安全驱动。
 
 重启 `explorer` 只释放 explorer 的句柄。其他宿主（即时通讯、浏览器）会继续持有已加载的模块，按「待宿主退出/待重启」登记，不要判成清理失败；复核时只看 explorer 会得出假阴性。
+
+## 检索、缓存与口径盲区
+
+- **注册表关键词检索要扫裸词**：带前缀关键词（如 `_sogou`）会漏掉无下划线变体（如 `sogoudiskmgr`），收口复查同时扫裸词（`sogou`），且 `HKLM\SOFTWARE\WOW6432Node` 与 HKCU 两处都要扫（性能与用法见「取证与结论」节的 reg query /f 说明）。
+- **中文环境的判定按语义**：`reg query` 键不存在时输出「系统找不到…」，不含 ERROR/Unable to find 字样；PASS/FAIL 判定按语义匹配，不要依赖英文报错正则。UltraVNC 的 `ORL\VNCHooks\Application_Prefs\<exe>` 是**子键**不是值，`reg delete /v` 会失败。
+- **verify-clean 孤儿扫描的固有 ERROR**：内置内核驱动（WMI ImagePath 为空）与 per-user svchost 服务（无 ServiceDll 属性，重启后 `_*` 后缀重建属正常行为）每次都会报同一条 ERROR；final 复核以「NEW errors vs baseline」判定，不追求全 PASS。快照单目录 2 万文件截断时 diff 按不可判定处理，删除规模以 deletion-inventory 为准（两个口径都归档）。
+- **SecurityCenter2 陈旧登记是缓存**：已卸载安全软件的 WMI 登记重启后仍在；`Security Center\Provider\Av` 下失效键可提权删除，仅剩 Defender 为正常终态，缓存残留记录即可。
+- **音频策略缓存**：`PropertyStore`（如 `2148fbe4_0`、`fc6c906b_0`）指向已删程序的条目清理；**误删指向保留软件的条目必须从 .reg 备份回滚并回读**（记录 restored）。
+- **fltmc 新面孔先定性**：重启后新出现的 minifilter 按「签名 + altitude + 服务注册键」三重交叉定性（实案 `ahflt`，altitude 紧邻微软 UCPD，为 Windows 自带防劫持 filter）；不因重启后才出现就当残留。
+- **IE CLSID 推断恢复要标注**：`{0002DF01-…}` 原值非系统默认时按默认路径恢复属推断恢复，功能验证通过才能关闭；HKLM 键 ACL 由 TrustedInstaller 保护，临时授权后逐字还原原 SDDL（详见 [外壳与 COM 寄生](shell-hijack.md)「IE COM 控件劫持（LocalServer32）」）。
+- **提权子进程参数引号**：`Start-Process -Verb RunAs` 的 `-ArgumentList` 数组不自动加引号，含空格路径必须整串传（`'-File "C:\path with space\a.ps1"'`），否则静默解析失败且退出码无意义；重启后 agent 会话失去提权（fltmc 拒访、`System32\Tasks` 面 WinError 5、任务列表不全三征同现）时先确认身份再收尾。

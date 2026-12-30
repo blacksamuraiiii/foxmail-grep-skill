@@ -57,6 +57,20 @@
 - 关联被劫持不证明安装来源；来源仍需下载链、安装日志、执行痕迹。
 - 同机可能还有别的推广组件（服务、计划任务、带 ARP 项的播放器），它们与本家族的机制不同，不要合并成一个结论。
 
+## IE COM 控件劫持（LocalServer32）
+
+`CLSID\{0002DF01-0000-0000-C000-000000000046}`（InternetExplorer.Application）的 `LocalServer32` 被改指第三方浏览器时，IE COM 自动化调用失效或被接管，而进程表与已安装列表可能都干净。360 系推广/残留两次实案把该值分别写为 `%APPDATA%\360se6\Application\360se.exe` 与 `%LOCALAPPDATA%\360Chrome\Chrome\Application\360chrome.exe`（目录已删时 COM 调用直接失效）。
+
+核对三层，缺一即漏：
+
+- `HKLM\SOFTWARE\Classes\CLSID\{0002DF01-…}\LocalServer32`（64 位视图）；
+- `HKLM\SOFTWARE\Classes\WOW6432Node\CLSID\{0002DF01-…}\LocalServer32`（32 位视图）；
+- `HKCU\Software\Classes\CLSID\{0002DF01-…}` 及其 WOW6432Node 分支（用户级覆盖，优先于机器级）。HKCU 下出现空 `LocalServer32` 或指向 `ielowutil.exe -CLSID:{0002DF01-…}` 的覆盖均为非默认值；另有 `{D5E8041D-…}\TreatAs` 一类伴随键。
+
+恢复与权限：HKLM 两键 ACL 由 TrustedInstaller 保护（Administrators 仅 ReadKey）。先备份原值与原 SDDL，确认 owner 后临时授予 Administrators FullControl 写入恢复值（64 位 `"C:\Program Files\Internet Explorer\iexplore.exe"`、32 位 `"C:\Program Files (x86)\Internet Explorer\iexplore.exe"`），随后移除临时 ACE 并逐字还原原 SDDL；HKCU 覆盖键直接删除。原值不是系统默认路径时按默认路径恢复属**推断恢复**，须实际功能验证（COM 调用与 IE 启动）后才能关闭，并在报告标注推断口径。
+
+复核：合并 HKCR 的 64/32 视图各查一次，`LocalServer32` 均指向微软签名 iexplore.exe，且 HKCU 覆盖层无残留。`probe-shell-hijack.ps1` 不覆盖 LocalServer32 面，需手工 `reg query` 核对；顺带核对关联残留热区 `HKCU\Software\Classes\CLSID` 按产品名枚举（预览处理器、托盘模块、保险柜 NameSpace 挂载），仅按已知 GUID 清单会漏新家族。
+
 ## 处置要点
 
 1. **关联与 ProgID 一起清**：只删目录或服务，双击异常会保留。清理前导出 `FileExts\<.ext>` 与相关 ProgID 分支，并把默认关联恢复为**本机已存在**的既有处理程序（先核对它的 `shell\open\command` 指向的文件确实存在）。
