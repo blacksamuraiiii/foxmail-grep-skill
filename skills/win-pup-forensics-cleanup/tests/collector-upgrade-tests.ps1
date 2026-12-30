@@ -115,7 +115,7 @@ Test-Case 'service-and-driver-item-failure-does-not-fail-the-section' {
     $sections=New-Object 'System.Collections.Generic.List[object]'
     $script:StartedAt=(Get-Date).ToString('o')
     Save '04-fixture.txt'
-    Assert ($sections[0].status -eq 'PASS' -and @($sections[0].itemErrors).Count -eq 2) 'Item errors failed the whole section'
+    Assert ($sections[0].status -eq 'PASS_WITH_ITEM_ERRORS' -and @($sections[0].itemErrors).Count -eq 2) 'Item errors status should be PASS_WITH_ITEM_ERRORS (not whole-section ERROR)'
 }
 
 Test-Case 'prefetch-listing-is-bounded-and-newest-first' {

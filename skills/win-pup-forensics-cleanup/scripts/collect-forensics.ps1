@@ -199,7 +199,8 @@ function Write-CollectionState([bool]$Complete){
     pupPattern=$parameters.pupPattern;dnsPattern=$parameters.dnsPattern
     probeSeconds=$parameters.probeSeconds;maxEntries=$parameters.maxEntries;maxRecords=$parameters.maxRecords
     parameters=$parameters
-    complete=($Complete -and $hashErrors -eq 0);hashErrors=$hashErrors
+    finished=[bool]$Complete;complete=[bool]($Complete -and @($sections|Where-Object status -eq 'ERROR').Count -eq 0 -and @($sections|Where-Object status -eq 'PARTIAL').Count -eq 0 -and $hashErrors -eq 0)
+    errors=@($sections|Where-Object status -eq 'ERROR').Count;partial=@($sections|Where-Object status -eq 'PARTIAL').Count;hashErrors=$hashErrors
     resumed=[bool]$resumeValue
     resumeSkipped=$resumeSkipped
     sections=@($sections.ToArray())
@@ -221,17 +222,21 @@ function Complete-Collection {
     [Console]::Error.WriteLine('Evidence hashing failed for ' + $hashErrors + ' file(s); DONE marker not written')
     return $hashErrors
   }
-  $done=[pscustomobject]@{complete=$true;startedAt=$script:StartedAt;finishedAt=$script:FinishedAt;
+  $errCount=@($sections|Where-Object status -eq 'ERROR').Count
+  $partCount=@($sections|Where-Object status -eq 'PARTIAL').Count
+  $done=[pscustomobject]@{finished=$true;complete=[bool]($errCount -eq 0 -and $partCount -eq 0 -and $hashErrors -eq 0)
+    startedAt=$script:StartedAt;finishedAt=$script:FinishedAt
     computer=$env:COMPUTERNAME;userSid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     sections=@($sections.ToArray()).Count
-    errors=@($sections|Where-Object status -eq 'ERROR').Count
-    partial=@($sections|Where-Object status -eq 'PARTIAL').Count
+    errors=$errCount
+    partial=$partCount
+    hashErrors=$hashErrors
     skipped=@($sections|Where-Object status -eq 'SKIP').Count
     resumed=[bool]$script:ResumeActive}
   $doneWritten=Write-TextAtomic (Join-Path $OutDir 'collection-done.json') ($done|ConvertTo-Json)
   if(-not $doneWritten){
     [Console]::Error.WriteLine('Cannot write the DONE marker; collection is incomplete')
-    # The status file already says complete; rewrite it so the artifact matches the exit code.
+    # Status file already written with finished=true; rewrite with finished=false so artifact matches failed completion.
     [void](Write-CollectionState $false)
     return 1
   }
@@ -278,7 +283,7 @@ function Get-ResumePlan([string]$Path){
     $file=[string]$entry.file
     if(-not $file){ continue }
     $evidence=Join-Path $Path $file
-    if($entry.status -notin @('PASS','PARTIAL','SKIP')){ continue }
+    if($entry.status -notin @('PASS','PASS_WITH_ITEM_ERRORS','PARTIAL','SKIP')){ continue }
     if(-not (Test-Path -LiteralPath $evidence) -or (Get-Item -LiteralPath $evidence).Length -le 0){ continue }
     # Never reuse an artifact whose recorded hash is missing or no longer matches.
     $expected=$hashMap[$file]
@@ -315,8 +320,22 @@ function Save($name,[bool]$Enabled=$true,[string]$DataState='AUTO',$Details=$nul
   if(-not $Enabled){$DataState='NOT_ENABLED'}elseif($DataState -eq 'AUTO'){$DataState=if($rows){'COMPLETE'}else{'NO_MATCH'}}
   $truncatedVariable=Get-Variable -Name SectionTruncated -Scope Script -ErrorAction Ignore
   if($truncatedVariable -and $truncatedVariable.Value -and $DataState -ne 'ERROR' -and $Enabled){ $DataState='PARTIAL' }
-  $status = if($failures.Count -or $DataState -eq 'ERROR'){'ERROR'}elseif(-not $Enabled){'SKIP'}elseif($DataState -eq 'PARTIAL'){'PARTIAL'}else{'PASS'}
-  W "# COLLECTION STATUS: $status (means acquisition succeeded, not clean)"
+  $itemErrorsVariable=Get-Variable -Name ItemErrors -Scope Script -ErrorAction Ignore
+  # [string[]] over an empty array is $null in PowerShell; build an explicit empty array.
+  $itemErrors=[string[]]::new(0)
+  if($itemErrorsVariable -and $null -ne $itemErrorsVariable.Value -and @($itemErrorsVariable.Value).Count -gt 0){
+    $itemErrors=[string[]]@($itemErrorsVariable.Value | ForEach-Object { [string]$_ })
+  }
+  $status = if($failures.Count -or $DataState -eq 'ERROR'){'ERROR'}elseif(-not $Enabled){'SKIP'}elseif($DataState -eq 'PARTIAL'){'PARTIAL'}elseif($itemErrors.Count -gt 0){'PASS_WITH_ITEM_ERRORS'}else{'PASS'}
+  if($status -eq 'ERROR'){ $DataState='ERROR' }
+  $statusNote = switch($status){
+    'ERROR' { 'section acquisition failed or was denied; missing rows do not prove absence' }
+    'PARTIAL' { 'partial coverage only; missing rows do not prove absence' }
+    'SKIP' { 'section skipped or not enabled' }
+    'PASS_WITH_ITEM_ERRORS' { 'section enumerated but one or more items failed; see itemErrors' }
+    default { 'section completed; clean state still requires manual judgment' }
+  }
+  W "# COLLECTION STATUS: $status ($statusNote)"
   foreach($failure in $failures){ W "# ERROR: $failure" }
   # Write the section artifact; a failed write makes the section ERROR.
   $writer=Get-Command -Name Write-TextAtomic -CommandType Function -ErrorAction Ignore
@@ -328,12 +347,7 @@ function Save($name,[bool]$Enabled=$true,[string]$DataState='AUTO',$Details=$nul
   if(-not $written){
     $failures=@($failures) + ('Evidence write failed: ' + $writeTarget)
     $status='ERROR'
-  }
-  $itemErrorsVariable=Get-Variable -Name ItemErrors -Scope Script -ErrorAction Ignore
-  # [string[]] over an empty array is $null in PowerShell; build an explicit empty array.
-  $itemErrors=[string[]]::new(0)
-  if($itemErrorsVariable -and $null -ne $itemErrorsVariable.Value -and @($itemErrorsVariable.Value).Count -gt 0){
-    $itemErrors=[string[]]@($itemErrorsVariable.Value | ForEach-Object { [string]$_ })
+    $DataState='ERROR'
   }
   $sections.Add([pscustomobject]@{file=$name;status=$status;enabled=$Enabled;dataState=$DataState;dataRows=$rows;
     details=$Details;itemErrors=$itemErrors;errors=$failures;time=(Get-Date).ToString('o')})

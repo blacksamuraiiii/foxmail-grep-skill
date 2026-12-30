@@ -3,15 +3,19 @@
 param(
     [Parameter(Mandatory=$true)][string]$Config,
     [Parameter(Mandatory=$true)][string]$CaseDir,
-    [ValidateSet('baseline','final')][string]$Phase = 'final'
+    [ValidateSet('baseline','final')][string]$Phase = 'final',
+    [string]$ReviewFile = '',
+    [string]$BaselineVerifyDir = '',
+    [int]$ReviewMtimeToleranceSeconds = 0
 )
 . (Join-Path $PSScriptRoot 'common.ps1')
 try {
     Assert-Admin
     $plan = Read-Plan $Config
     Assert-CaseLocation $CaseDir $plan
-    [void](Start-CaseRun $CaseDir 'verify' $Config)
+    [void](Start-CaseRun $CaseDir 'verify' $Config $PSCommandPath)
     $script:VerificationPhase = $Phase
+    $script:OrphanBaselinePath = $BaselineVerifyDir
 } catch { Write-Error $_; exit 1 }
 function Check-Surface([string]$Name, [scriptblock]$Query) {
     try {
@@ -21,8 +25,8 @@ function Check-Surface([string]$Name, [scriptblock]$Query) {
     } catch { Add-Result $Name 'ERROR' $_.Exception.Message }
 }
 function Get-TaskActionText($Task) {
-    # ComHandler actions have no Execute property; under strict mode a direct read throws
-    # (11-17 case: PropertyNotFoundException aborted the whole scan). Classify instead.
+    # ComHandler actions have no Execute property; under strict mode a direct read throws.
+    # Classify instead.
     $parts = New-Object 'System.Collections.Generic.List[string]'
     foreach ($action in @($Task.Actions)) {
         if ($null -eq $action) { $parts.Add('(null action)'); continue }
@@ -42,7 +46,8 @@ foreach ($entry in @(Get-Field $plan 'paths' @())) {
         if (Test-Path -LiteralPath $path) { $path }
     }
 }
-foreach ($key in @(Get-Field $plan 'registryKeys' @())) {
+foreach ($keyEntry in @(Get-Field $plan 'registryKeys' @())) {
+    $key = Get-RegKeyEntryPath $keyEntry
     Check-Surface "registry-key:$key" { if (Test-Path -LiteralPath $key) { $key } }
 }
 foreach ($entry in @(Get-Field $plan 'registryValues' @())) {
@@ -61,44 +66,61 @@ foreach ($entry in @(Get-Field $plan 'services' @()) + @(Get-Field $plan 'driver
         }
     }
 }
-# Orphan/zombie shape across ALL running services and drivers: registration key gone
-# or its binary missing. Unresolvable paths are ERROR, never PASS.
-$orphanProblems = New-Object 'System.Collections.Generic.List[string]'
-$orphanUnknown = New-Object 'System.Collections.Generic.List[string]'
-foreach ($className in @('Win32_Service','Win32_SystemDriver')) {
-    try {
-        foreach ($running in @(Get-CimInstance $className | Where-Object { $_.State -eq 'Running' })) {
-            $name = [string]$running.Name
-            try {
-                $key = "HKLM:\SYSTEM\CurrentControlSet\Services\$name"
-                if (-not (Test-Path -LiteralPath $key)) { $orphanProblems.Add("$className ${name}: registration key missing"); continue }
-                $raw = [string](Get-Item -LiteralPath $key).GetValue('ImagePath', $null,
-                    [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
-                if ([string]::IsNullOrWhiteSpace($raw)) { $orphanUnknown.Add("$className ${name}: ImagePath unavailable"); continue }
-                $binary = Get-BinaryPath $raw
-                if ($binary -notmatch '^[A-Za-z]:\\') { $orphanUnknown.Add("$className ${name}: unresolved path $raw"); continue }
-                if (-not (Test-Path -LiteralPath $binary -PathType Leaf)) { $orphanProblems.Add("$className ${name}: file missing $binary"); continue }
-                if ($className -eq 'Win32_Service' -and (Split-Path -Leaf $binary) -ieq 'svchost.exe') {
-                    # Hosted service: the service key may carry ServiceDll directly or under Parameters.
-                    $dll = [string](Get-Item -LiteralPath $key).GetValue('ServiceDll', $null,
-                        [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
-                    $parameters = Join-Path $key 'Parameters'
-                    if (-not $dll -and (Test-Path -LiteralPath $parameters)) {
-                        $dll = [string](Get-Item -LiteralPath $parameters).GetValue('ServiceDll', $null,
-                            [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
-                    }
-                    if (-not $dll) { $orphanUnknown.Add("$className ${name}: ServiceDll unavailable"); continue }
-                    $dllPath = Get-BinaryPath $dll
-                    if ($dllPath -notmatch '^[A-Za-z]:\\') { $orphanUnknown.Add("$className ${name}: unresolved ServiceDll $dll"); continue }
-                    if (-not (Test-Path -LiteralPath $dllPath -PathType Leaf)) { $orphanProblems.Add("$className ${name}: ServiceDll missing $dllPath") }
-                }
-            } catch { $orphanUnknown.Add("$className ${name}: $($_.Exception.Message)") }
+# Orphan/zombie shape across ALL running services and drivers. Confirmed missing registration key or
+# missing resolved binary/ServiceDll file is FAIL; genuinely unresolved objects are listed separately.
+$orphanScan = Get-OrphanServiceDriverScan
+$problems = @($orphanScan.problems)
+$unknown = @($orphanScan.unknown)
+$queryErrors = @($orphanScan.queryErrors)
+$orphanExtra = @{ problems = [string[]]$problems }
+if ($queryErrors.Count -gt 0) {
+    Add-Result 'orphan:running-services-and-drivers' 'ERROR' ($queryErrors -join '; ') $orphanExtra
+} elseif ($BaselineVerifyDir) {
+    $basePath = $BaselineVerifyDir
+    if (Test-Path -LiteralPath $basePath -PathType Container) { $basePath = Join-Path $basePath 'results.json' }
+    if (-not (Test-Path -LiteralPath $basePath -PathType Leaf)) {
+        Add-Result 'orphan:running-services-and-drivers' 'ERROR' "Baseline results.json not found: $BaselineVerifyDir" $orphanExtra
+    } else {
+        $baseDoc = $null
+        $baseDocOkay = $false
+        try {
+            $baseDoc = [IO.File]::ReadAllText($basePath, [Text.Encoding]::UTF8) | ConvertFrom-Json
+            if ($null -eq $baseDoc -or $baseDoc -isnot [System.Management.Automation.PSCustomObject] -or -not $baseDoc.PSObject.Properties['results']) {
+                throw 'Baseline results.json is null/empty or lacks a results object'
+            }
+            $baseDocOkay = $true
+        } catch {
+            Add-Result 'orphan:running-services-and-drivers' 'ERROR' "Baseline results.json is unreadable or invalid: $($_.Exception.Message)" $orphanExtra
         }
-    } catch { $orphanUnknown.Add("$className enumeration: $($_.Exception.Message)") }
+        if ($baseDocOkay) {
+        $script:OrphanBaselinePath = (Resolve-Path -LiteralPath $basePath).Path
+        $baseOrphan = @((Get-Field $baseDoc 'results' @()) | Where-Object { (Get-Field $_ 'target' '') -eq 'orphan:running-services-and-drivers' }) | Select-Object -First 1
+        if ($null -eq $baseOrphan) {
+            Add-Result 'orphan:running-services-and-drivers' 'ERROR' "Baseline results.json has no orphan:running-services-and-drivers entry: $basePath" $orphanExtra
+        } else {
+            $baseProblems = @()
+            if ($baseOrphan.PSObject.Properties['problems'] -and $null -ne $baseOrphan.problems) {
+                $baseProblems = @($baseOrphan.problems | ForEach-Object { [string]$_ })
+            } elseif ([string](Get-Field $baseOrphan 'detail' '')) {
+                $baseProblems = @(([string]$baseOrphan.detail) -split '; ' | Where-Object { $_ })
+            }
+            $newProblems = @($problems | Where-Object { $_ -notin $baseProblems })
+            $orphanExtra.newProblems = [string[]]$newProblems
+            $orphanExtra.baselineProblemCount = $baseProblems.Count
+            $orphanDetail = "currentProblems=$($problems.Count) baselineProblems=$($baseProblems.Count) NEW problems=$($newProblems.Count)"
+            if ($newProblems.Count) { $orphanDetail += ': ' + ($newProblems -join '; ') }
+            Add-Result 'orphan:running-services-and-drivers' $(if ($newProblems.Count) { 'FAIL' } else { 'PASS' }) $orphanDetail $orphanExtra
+            Add-Result 'orphan:baseline-new-problems' 'INFO' ("NEW problems (" + $newProblems.Count + "): " + ($newProblems -join '; ')) @{ newProblems = [string[]]$newProblems }
+        }
+        }
+    }
+} else {
+    $orphanDetail = if ($problems.Count) { $problems -join '; ' } else { '' }
+    Add-Result 'orphan:running-services-and-drivers' $(if ($problems.Count) { 'FAIL' } else { 'PASS' }) $orphanDetail $orphanExtra
 }
-if ($orphanProblems.Count) { Add-Result 'orphan:running-services-and-drivers' 'FAIL' ($orphanProblems -join '; ') }
-elseif ($orphanUnknown.Count) { Add-Result 'orphan:running-services-and-drivers' 'ERROR' ($orphanUnknown -join '; ') }
-else { Add-Result 'orphan:running-services-and-drivers' 'PASS' }
+if ($unknown.Count) {
+    Add-Result 'orphan:unknown-services-and-drivers' 'INFO' ($unknown -join '; ') @{ unknown = [string[]]$unknown }
+}
 foreach ($entry in @(Get-Field $plan 'tasks' @())) {
     Check-Surface "task:$($entry.path)$($entry.name)" {
         Get-ScheduledTask | Where-Object { $_.TaskPath -eq $entry.path -and $_.TaskName -eq $entry.name } |
@@ -198,19 +220,50 @@ if ($pattern) {
         }
     }
 } else { Add-Result 'discovery-sweep' 'SKIP' 'No pupPattern supplied; exact targets checked only' }
-# These surfaces require current-phase evidence; stale records never become PASS.
+
+# Review context and manualChecks: either from -ReviewFile (recommended; plan.json hash unchanged) or plan.json.
+$reviewInput = $plan
+if ($ReviewFile) {
+    try {
+        if (-not (Test-Path -LiteralPath $ReviewFile -PathType Leaf)) { throw "ReviewFile not found: $ReviewFile" }
+        $rfFull = (Resolve-Path -LiteralPath $ReviewFile).Path
+        $script:ReviewFileSha256 = Get-FileSha256Text $rfFull
+        $rfDoc = [IO.File]::ReadAllText($rfFull, [Text.Encoding]::UTF8).TrimStart([char]0xFEFF) | ConvertFrom-Json
+        foreach ($prop in $rfDoc.PSObject.Properties) {
+            if ($prop.Name -notin @('reviewContext','manualChecks','caseId','planHash')) { throw "Unknown review-record field: $($prop.Name)" }
+        }
+        if ((Get-Field $rfDoc 'caseId' '') -and (Get-Field $rfDoc 'caseId') -ne $plan.caseId) { throw 'ReviewFile caseId does not match plan caseId' }
+        if ((Get-Field $rfDoc 'planHash' '') -and (Get-Field $rfDoc 'planHash') -ne $script:PlanHash) { throw 'ReviewFile planHash does not match approved plan hash' }
+        $rfCtx = Get-Field $rfDoc 'reviewContext'
+        if (-not $rfCtx) { throw 'ReviewFile requires reviewContext' }
+        $reviewInput = [pscustomobject]@{
+            caseId = $plan.caseId; computer = $plan.computer; userSid = $plan.userSid;
+            reviewContext = $rfCtx; manualChecks = @(Get-Field $rfDoc 'manualChecks' @())
+        }
+    } catch {
+        Add-Result 'review-context' 'ERROR' $_.Exception.Message
+        $threshold = $null
+    }
+}
 $threshold = $null
-try { $threshold = Get-ReviewThreshold $plan $CaseDir $Phase }
-catch { Add-Result 'review-context' 'SKIP' $_.Exception.Message }
+if (-not ($ReviewFile -and @($script:RunResultList | Where-Object { $_.target -eq 'review-context' }).Count)) {
+    try { $threshold = Get-ReviewThreshold $reviewInput $CaseDir $Phase }
+    catch { Add-Result 'review-context' 'SKIP' $_.Exception.Message }
+}
+$manualList = Get-Field $reviewInput 'manualChecks' @()
+$reviewCtx = Get-Field $reviewInput 'reviewContext'
 foreach ($name in @('browser-policies-extensions','shell-com-bho','injection-wmi-winsock','other-user-profiles','post-reboot-observation','preserved-software')) {
-    $review = @(Get-Field $plan 'manualChecks' @() | Where-Object { (Get-Field $_ 'name' '') -eq $name })
+    $review = @($manualList | Where-Object { (Get-Field $_ 'name' '') -eq $name })
     try {
         if ($review.Count -ne 1 -or $null -eq $threshold) { throw 'Current evidence-backed manual review required' }
-        Assert-CurrentReview $review[0] $plan.reviewContext $Phase $threshold $CaseDir
-        Add-Result "review:$name" $review[0].status ($review[0].evidence + ' @ ' + (Parse-ReviewTime $review[0].reviewedAt).ToString('o'))
+        $out = Assert-CurrentReview $review[0] $reviewCtx $Phase $threshold $CaseDir $name $ReviewMtimeToleranceSeconds
+        Add-Result "review:$name" $out.status $out.detail $out.extra
     } catch { Add-Result "review:$name" 'SKIP' $_.Exception.Message }
 }
 $code = Finish-CaseRun 'verify'
-if ($code -eq 0) { Write-Host 'No residue found in the declared and reviewed scope.' }
+if ($code -eq 0) {
+    if ($unknown.Count) { Write-Host "No confirmed residue in the declared and reviewed scope; $($unknown.Count) unresolved orphan item(s) listed as INFO for manual review." }
+    else { Write-Host 'No residue found in the declared and reviewed scope.' }
+}
 else { Write-Host 'Verification incomplete; see FAIL/ERROR/SKIP results.' }
 exit $code

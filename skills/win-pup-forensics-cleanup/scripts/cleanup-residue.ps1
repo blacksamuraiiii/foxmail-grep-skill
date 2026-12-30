@@ -16,7 +16,7 @@ try {
     Assert-CaseLocation $CaseDir $plan
     $hash = $script:PlanHash
     if (-not $DryRun -and $ApprovedPlanHash -ne $hash) { throw 'Supply SHA256 of the reviewed plan with -ApprovedPlanHash' }
-    [void](Start-CaseRun $CaseDir 'cleanup' $Config)
+    [void](Start-CaseRun $CaseDir 'cleanup' $Config $PSCommandPath)
     Write-Host "Plan SHA256: $hash"
 } catch { Write-Error $_; exit 1 }
 function Write-DeletionInventory($Tree, [string]$Target) {
@@ -78,10 +78,12 @@ foreach ($entry in @(Get-Field $plan 'paths' @())) {
         }
     }
 }
-foreach ($key in @(Get-Field $plan 'registryKeys' @())) {
+foreach ($keyEntry in @(Get-Field $plan 'registryKeys' @())) {
+    $key = Get-RegKeyEntryPath $keyEntry
     Invoke-Checked "registry-key:$key" {
         Assert-RegKey $key
         if (-not (Test-Path -LiteralPath $key)) { Write-Host 'Already absent'; return }
+        Assert-PlannedRegKeyValue $keyEntry
         if ($DryRun) { Write-Host "[would] delete registry key $key"; return }
         Backup-Reg $key
         Mark-Mutation

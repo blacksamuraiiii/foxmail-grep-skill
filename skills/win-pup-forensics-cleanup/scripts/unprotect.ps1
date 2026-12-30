@@ -13,7 +13,7 @@ try {
     Assert-CaseLocation $CaseDir $plan
     $hash = $script:PlanHash
     if (-not $DryRun -and $ApprovedPlanHash -ne $hash) { throw 'Supply SHA256 of the reviewed plan with -ApprovedPlanHash' }
-    [void](Start-CaseRun $CaseDir 'unprotect' $Config)
+    [void](Start-CaseRun $CaseDir 'unprotect' $Config $PSCommandPath)
     Write-Host "Plan SHA256: $hash"
 } catch { Write-Error $_; exit 1 }
 $reboot = $false

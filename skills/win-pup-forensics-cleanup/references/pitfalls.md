@@ -2,7 +2,7 @@
 
 ## 环境与编码
 
-脚本使用 ASCII，以兼容 Windows PowerShell 5.1 对无 BOM 文件的读取；中文参数放在 UTF-8 JSON 中。结果显式写 UTF-8。使用 64 位 PowerShell，明确目标用户身份；提权不会自动加载所有用户配置单元。
+技能自带的 `scripts/*.ps1` 使用纯 ASCII（`tests/run-tests.ps1` 强制断言），以兼容 Windows PowerShell 5.1 对无 BOM 文件的读取；中文参数放在 UTF-8 JSON 中。现场自写辅助脚本若必须写中文路径等字面量，落盘必须是 **UTF-8 带 BOM**（如 `[IO.File]::WriteAllText($p, $text, (New-Object Text.UTF8Encoding $true))`），或保持纯 ASCII 经参数/UTF-8 JSON 传中文——宿主文本写入工具默认常写 UTF-8 无 BOM，PS 5.1 会把无 BOM 文件里的汉字按 ANSI/GBK 误读成乱码路径。结果显式写 UTF-8。使用 64 位 PowerShell，明确目标用户身份；提权不会自动加载所有用户配置单元。
 
 常量路径用 -LiteralPath，包括名字为 * 的注册表键。Start-Process -ArgumentList 会拼接参数，空格及正则需正确引用；执行策略允许时优先在已提权窗口直接调用脚本，目标机为 Restricted 或经 VNC/远端引导时改用 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File <脚本>` 子进程方式（见 [远程只读取证](remote-forensics.md)「VNC 可达时的本地执行与回传约束」）。
 
@@ -18,7 +18,7 @@
 
 有主动防御/HIPS 的机器（360「主动防御」、火绒）会拦截 PowerShell 执行与子进程启动，且常常不报错：脚本看起来跑完了却没有输出，或该段为空。采集结果明显少于预期、或 `probes/` 下某次运行的 `*.stderr.txt` 有内容、该段记 ERROR 时，先确认是否被拦截（提示框可能还挂在目标用户桌面上），请用户放行后再重跑；不要把拦截造成的空结果当成「没有驻留」。受限工作进程依赖子进程启动，被拦截时只影响该段（ERROR/PARTIAL），其余段照常。
 
-PowerShell 5.1 编写采集/处置辅助脚本的三条机械纪律：① 变量名不区分大小写——列表变量（如 `$svcList`）不能被循环变量（如 `$s`）或同名异大小写变量覆盖，否则列表 `.Add` 直接报运行时错；② 函数调用拼接字符串作单个参数必须加括号或用插值（写 `"前缀: $($_.Exception.Message)"`），写 `Note '前缀' + $msg` 会被当成两个参数、后半截静默丢弃导致报错信息为空；③ `.ps1` 保持纯 ASCII（中文路径与中文正则分别用参数/环境变量与 `\uXXXX` 正则转义），BOM-less UTF-8 里的汉字会被 PS 5.1 按 GBK 误读引发解析错误。
+PowerShell 5.1 编写采集/处置辅助脚本的三条机械纪律：① 变量名不区分大小写——列表变量（如 `$svcList`）不能被循环变量（如 `$s`）或同名异大小写变量覆盖，否则列表 `.Add` 直接报运行时错；② 函数调用拼接字符串作单个参数必须加括号或用插值（写 `"前缀: $($_.Exception.Message)"`），写 `Note '前缀' + $msg` 会被当成两个参数、后半截静默丢弃导致报错信息为空；③ 自带脚本 `.ps1` 保持纯 ASCII（中文路径与中文正则分别用参数/环境变量与 `\uXXXX` 正则转义）；自写脚本若含汉字字面量则必须 UTF-8 带 BOM，BOM-less UTF-8 里的汉字会被 PS 5.1 按 GBK 误读成乱码路径或解析错误。自写脚本遇到「刚核实存在的文件突然返回 already absent / missing」时必须按输入编码异常阻断排查，不得按「目标已不存在」继续走完。用 `powershell.exe -File` 传数组参数时，命令行上的 `'a','b'` 可能被拼成单个含逗号字符串；多值参数优先写进 JSON/清单文件再传入。
 
 ## 目标、预览与备份
 
@@ -128,9 +128,9 @@ CEF/Chromium 日志（`cef.log`、`webview.browser.log` 一类）行首是 `[MMD
 
 ## 出报告与验证
 
-复核必须核对清单目标与运行中的孤儿服务/驱动，并按清单的 pupPattern 做发现扫描；未覆盖类别显示 SKIP，查询失败显示 ERROR。没有 pupPattern 时退出码为 2，报告只能声明“清单范围已核验”。清理前证据不能代替清理后验证。报告说明核验范围、残留、待重启、保留软件与证据限制。
+复核必须核对清单目标与运行中的孤儿服务/驱动，并按清单的 pupPattern 做发现扫描；未覆盖类别显示 SKIP，CIM 枚举查询失败显示 ERROR，单项注册表读取失败或路径无法解析在 `orphan:unknown-*` 以 INFO 列出供人工核查。没有 pupPattern 时退出码为 2，报告只能声明“清单范围已核验”。清理前证据不能代替清理后验证。报告说明核验范围、残留、待重启、保留软件与证据限制。
 
-手工记录必须有当前阶段、批次、有效时间及案件内非空证据文件。每轮更换 reviewContext.id；final 批次在外部卸载和最后重启后建立。存在 last-mutation.json 时脚本拒绝使用早于最近修改的 PASS，不能删除该记录来绕过时效检查；没有该记录的案件要在 case-state 说明手工处置过程。内容真实性仍需审阅，不将存在文件等同于已完成核验。
+`PASS`/`FAIL` 手工记录必须有当前阶段、批次、有效时间及案件内非空证据文件；`NA` 仅限 `post-reboot-observation` 且带非空 `reason`，证据文件可省略（完整门控见 [清单格式与运行方法](plan-format.md)）。每轮更换 reviewContext.id；final 批次在外部卸载和最后重启后建立。存在 last-mutation.json 时脚本拒绝使用早于最近修改的 PASS，不能删除该记录来绕过时效检查；没有该记录的案件要在 case-state 说明手工处置过程。内容真实性仍需审阅，不将存在文件等同于已完成核验。
 
 备份、导出、任务 XML 与证据副本默认保留到案件归档；只有已验证哈希、确认不再需要回滚或留证并获明确授权时，才按精确路径删除指定副本并记录。
 
@@ -152,9 +152,10 @@ Word 输出调用当前可用的文档技能，并按其要求渲染检查。指
 
 - **注册表关键词检索要扫裸词**：带前缀关键词（如 `_sogou`）会漏掉无下划线变体（如 `sogoudiskmgr`），收口复查同时扫裸词（`sogou`），且 `HKLM\SOFTWARE\WOW6432Node` 与 HKCU 两处都要扫（性能与用法见「取证与结论」节的 reg query /f 说明）。
 - **中文环境的判定按语义**：`reg query` 键不存在时输出「系统找不到…」，不含 ERROR/Unable to find 字样；PASS/FAIL 判定按语义匹配，不要依赖英文报错正则。UltraVNC 的 `ORL\VNCHooks\Application_Prefs\<exe>` 是**子键**不是值，`reg delete /v` 会失败。
-- **verify-clean 孤儿扫描的固有 ERROR**：内置内核驱动（WMI ImagePath 为空）与 per-user svchost 服务（无 ServiceDll 属性，重启后 `_*` 后缀重建属正常行为）每次都会报同一条 ERROR；final 复核以「NEW errors vs baseline」判定，不追求全 PASS。快照单目录 2 万文件截断时 diff 按不可判定处理，删除规模以 deletion-inventory 为准（两个口径都归档）。
+- **verify-clean 孤儿扫描与差集判读**：脚本对内置驱动（注册表无 `ImagePath` 时回退 CIM `PathName` 或 `System32\drivers\<name>.sys`）和每用户服务（`<base>_<hex>` 实例名回退模板键根级或 `Parameters` 下的 `ServiceDll`）做解析，正常布局不判异常。判 `FAIL` 仅限注册键缺失或解析出的二进制/ServiceDll 文件确认不存在；仍无法解析的对象在 `orphan:unknown-services-and-drivers` 以 `INFO` 单列供人工核查。需要跨运行差集判读时传 `verify-clean.ps1 -BaselineVerifyDir <基线结果目录或 results.json>`，以输出的 `NEW problems`（`orphan:baseline-new-problems`）为准，基线已有异常不重复判失败；基线文件损坏或缺少孤儿条目时主项记 `ERROR`。快照单目录 2 万文件截断时 diff 按不可判定处理，删除规模以 deletion-inventory 为准（两个口径都归档）。
 - **SecurityCenter2 陈旧登记是缓存**：已卸载安全软件的 WMI 登记重启后仍在；`Security Center\Provider\Av` 下失效键可提权删除，仅剩 Defender 为正常终态，缓存残留记录即可。
 - **音频策略缓存**：`PropertyStore`（如 `2148fbe4_0`、`fc6c906b_0`）指向已删程序的条目清理；**误删指向保留软件的条目必须从 .reg 备份回滚并回读**（记录 restored）。
 - **fltmc 新面孔先定性**：重启后新出现的 minifilter 按「签名 + altitude + 服务注册键」三重交叉定性（实案 `ahflt`，altitude 紧邻微软 UCPD，为 Windows 自带防劫持 filter）；不因重启后才出现就当残留。
 - **IE CLSID 推断恢复要标注**：`{0002DF01-…}` 原值非系统默认时按默认路径恢复属推断恢复，功能验证通过才能关闭；HKLM 键 ACL 由 TrustedInstaller 保护，临时授权后逐字还原原 SDDL（详见 [外壳与 COM 寄生](shell-hijack.md)「IE COM 控件劫持（LocalServer32）」）。
+- **运行中断与结果文件只读**：`results.json` 每项目增量更新且带 `completed` 标志（收尾完成才为 `true`）；run 目录没有 `results.json`、`completed=false`、或旧目录无 `completed` 字段且无 `Results: ` 结束行时，一律按运行被中断处理（可调用 `common.ps1` 的 `Test-CaseRunCompleted`），不得凭外层 `exit=0` 判成功——尤其禁止用 `powershell -Command "& script *> log; exit $LASTEXITCODE"` 包装脚本（`$LASTEXITCODE` 只跟踪原生命令，脚本终止异常时其值为 `$null`，`exit $null` 会返回退出码 0），统一改用 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File <脚本>`。禁止手工编辑 `results.json` 去凑结果；脚本外手工改动后调用 `scripts/register-manual-mutation.ps1` 更新 `last-mutation.json`，复核记录更新写入新的 `review-record.json`。
 - **提权子进程参数引号**：`Start-Process -Verb RunAs` 的 `-ArgumentList` 数组不自动加引号，含空格路径必须整串传（`'-File "C:\path with space\a.ps1"'`），否则静默解析失败且退出码无意义；重启后 agent 会话失去提权（fltmc 拒访、`System32\Tasks` 面 WinError 5、任务列表不全三征同现）时先确认身份再收尾。

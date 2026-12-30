@@ -198,9 +198,10 @@ $shell=(Get-Process -Id $PID).Path
 function Make-Plan {
     $contextId=[guid]::NewGuid().ToString('N')
     [IO.File]::WriteAllText((Join-Path $run 'manual-evidence.txt'),'Generated fixture, not system evidence')
-    $reviews=@('browser-policies-extensions','shell-com-bho','injection-wmi-winsock','other-user-profiles','post-reboot-observation','preserved-software') | ForEach-Object {
+    $reviews=@('browser-policies-extensions','shell-com-bho','injection-wmi-winsock','other-user-profiles','preserved-software') | ForEach-Object {
         [pscustomobject]@{name=$_;status='PASS';evidence='manual-evidence.txt';reviewedAt=[DateTimeOffset]::UtcNow.ToString('o');phase='final';contextId=$contextId}
     }
+    $reviews += [pscustomobject]@{name='post-reboot-observation';status='NA';reason='Fixture: no reboot required and no pending deletions';evidence='manual-evidence.txt';reviewedAt=[DateTimeOffset]::UtcNow.ToString('o');phase='final';contextId=$contextId}
     return [pscustomobject]@{schemaVersion=1;caseId='fixture';computer=$env:COMPUTERNAME;
         userSid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value;pupPattern='(?!)';
         allowedRoots=@($run);paths=@();registryKeys=@();registryValues=@();services=@();drivers=@();tasks=@();
@@ -486,6 +487,7 @@ Test-Case 'pup-helper-python-scripts' {
     Write-Host ($output -join "`n")
     Assert ($code -eq 0) ('pup helper tests failed: ' + ($output -join '; '))
 }
+. (Join-Path $PSScriptRoot 'review-contract-tests.ps1')
 [IO.File]::WriteAllText((Join-Path $run 'test-results.json'),(@($results.ToArray())|ConvertTo-Json -Depth 6),[Text.Encoding]::UTF8)
 Write-Host "Test results: $run"
 if (@($results | Where-Object { -not $_.passed }).Count) { exit 1 }

@@ -54,7 +54,7 @@ OutDir 必须尚不存在，防止覆盖证据（-Resume 时除外）。首次�
 
 它只读注册表与进程模块，覆盖关联/ProgID 劫持、已挂载的外壳扩展、宿主进程模块与孤儿任务；判读方法与处置要点见 [外壳与 COM 寄生](references/shell-hijack.md)。
 
-每个类别采集完立即落盘：`collection-status.json` 与 `evidence-hashes.json` 先写临时文件再替换，状态与哈希都成功后才写 `collection-done.json`（DONE 标记，最后写）。任一产物哈希失败时不写 DONE，退出码按采集错误处理。进程被中断（如被安全软件结束）后用 `-Resume` 继续：续采只接受同一计算机、同一用户 SID、同一参数集（含正则、预算、可选路径）与同一目录，并按 `evidence-hashes.json` 逐个核对保留文件；任一不符拒绝续采。已完成类别跳过，失败类别重新采集（旧文件保留为 `*.prev-<时间>`，执行痕迹的 raw 产物同样处理；备份失败时拒绝覆盖并另存 `*.unpreserved-<时间>`）；已有 DONE 标记的目录拒绝续采，必须换新目录。
+每个类别采集完立即落盘：`collection-status.json` 与 `evidence-hashes.json` 先写临时文件再替换；执行到收尾时才写 `collection-done.json`（DONE 标记，最后写，同时写入 `finished` 与真实 `complete`）。任一产物哈希失败时不写 DONE，退出码按采集错误处理。`finished` 表示是否执行到收尾（中途 `Save` 落盘的 `collection-status.json` 为 `false`）；`complete` 仅当 `finished=true` 且 `errors=0`、`partial=0`、`hashErrors=0` 时为 `true`（默认未启用的可选项 `SKIP` 不算 `partial`/`error`）。段落状态取 `PASS`、`PASS_WITH_ITEM_ERRORS`（段落枚举完成但有单项 `itemErrors`，续采时可保留复用）、`PARTIAL`、`ERROR`、`SKIP`。进程被中断（如被安全软件结束）后用 `-Resume` 继续：续采只接受同一计算机、同一用户 SID、同一参数集（含正则、预算、可选路径）与同一目录，并按 `evidence-hashes.json` 逐个核对保留文件；任一不符拒绝续采。已完成类别跳过，失败类别重新采集（旧文件保留为 `*.prev-<时间>`，执行痕迹的 raw 产物同样处理；备份失败时拒绝覆盖并另存 `*.unpreserved-<时间>`）；已有 DONE 标记的目录拒绝续采，必须换新目录。
 
 | 文件 | 采集范围与限制 |
 | --- | --- |
@@ -71,10 +71,11 @@ OutDir 必须尚不存在，防止覆盖证据（-Resume 时除外）。首次�
 | 11–14 可选证据文件 | 临时目录规模、系统工具调用者日志、显式配置调度/域名字段、目录创建时间桶；默认关闭，参数与限制见性能取证方法 |
 | 15-execution-artifacts.txt | Prefetch 文件列表与时间、ShimCache 原始值（预算内保留 raw + SHA256）、BAM 逐用户执行记录（FILETIME 解码）、SRUDB.dat（-MaxSruBytes 内复制，-SkipSruDatabase 关闭；受保护路径不可读按单项记录） |
 | 16-security-status.txt | SecurityCenter2 全部 AntiVirusProduct、WinDefend 服务与 Defender 策略值/排除项、MpPreference（模块不可用时按单项记录） |
-| collection-status.json | 采集身份、环境、时间、完整参数集（`parameters`）、各类别状态/错误/覆盖限制、`hashErrors` 与 `complete` |
+| collection-status.json | 采集身份、环境、时间、完整参数集（`parameters`）、各类别 `status`/`dataState`/错误/覆盖限制、`itemErrors`、`hashErrors`、`finished` 与 `complete` |
 | evidence-hashes.json | 本次证据文件的 SHA256 清单（不含 collection-status.json、collection-done.json 与哈希文件自身）；不等于外部原始证据已全部归档 |
+| collection-done.json | 收尾标记：含 `finished=true`、真实的 `complete`、errors/partial/skipped/hashErrors 计数；存在只代表执行到收尾，不代表采集完整或结果干净 |
 
-采集退出码：0 = 已启用类别在声明范围内无错误/截断；1 = 采集错误（含任一产物哈希失败或状态写入失败）；2 = 预算截断（PARTIAL）、非提权，或脚本内可判断的前置拒绝（OutDir 已存在、正则无效、续采身份/参数/哈希不符）。DONE 只表示执行到收尾，不代表结果干净，DONE 目录内仍可能有 ERROR/PARTIAL。状态分别记录未启用、无命中、完成、部分和错误；预算命中（记录数、字节数、raw 未保留）标记 PARTIAL，默认关闭的可选模块不单独导致退出码 2。PowerShell 错误和 DNS 原生命令非零退出码均进入对应类别错误，先处理错误，不能把空结果当成没有驻留。单项缺陷（属性缺失、受保护注册表不可读、fltmc 未提权）写入该类别 `itemErrors` 与证据中的 `# ITEM ERROR` 行，不把整段判为 ERROR；逐项防御已覆盖服务、驱动、执行痕迹与安全状态；01/07/08 等直接枚举类别中不可读的项会使该段 ERROR，需按错误处理后重采。整段错误仍按采集错误处理。
+采集退出码：0 = 已启用类别在声明范围内无错误/截断；1 = 采集错误（含任一产物哈希失败或状态写入失败）；2 = 预算截断（PARTIAL）、非提权，或脚本内可判断的前置拒绝（OutDir 已存在、正则无效、续采身份/参数/哈希不符）。判读时先看 `complete` 与各类别 `status`/`dataState`（`dataState` 区分 `COMPLETE`/`NO_MATCH`/`NOT_ENABLED`/`PARTIAL`/`ERROR`），不只看 DONE 是否存在：`complete=false` 的目录可能有 `ERROR` 或 `PARTIAL` 段；`ERROR` 段尾注明确表示采集失败/被拒，不可当作「没有驻留」。预算命中（记录数、字节数、raw 未保留）标记 PARTIAL，默认关闭的可选模块不单独导致退出码 2。PowerShell 错误和 DNS 原生命令非零退出码均进入对应类别错误，先处理错误，不能把空结果当成没有驻留。单项缺陷（属性缺失、受保护注册表不可读、fltmc 未提权）写入该类别 `itemErrors` 与证据中的 `# ITEM ERROR` 行，不把整段判为 ERROR；逐项防御已覆盖服务、驱动、执行痕迹与安全状态；01/07/08 等直接枚举类别中不可读的项会使该段 ERROR，需按错误处理后重采。整段错误仍按采集错误处理。
 
 手工补查按线索选择：
 - 浏览器历史与下载链、实际文件及签名、推广日志与配置。数据库正在使用时先取一致性快照；`scripts/browser-downloads-extract.py` 可在分析机上离线批量提取下载 URL 直链/跳转链、来源页与访问记录（只读；主库与 `-wal`/`-shm` 只是依次复制到临时目录，非原子快照；遇到非标准 SQLite 头如私有加密历史库会明确报 `non-standard-sqlite` 并以退出码 2 提示覆盖不完整，绝不当作“0 下载”）。
@@ -103,6 +104,7 @@ python '<skill>\scripts\diff-pup-snapshots.py' '<case>\snapshots\baseline.json' 
 - 退出码：快照 0 完整、2 部分（某面不可读或截断）、1 失败；差异 0 无意外变化、2 有意外变化或覆盖缺口、1 失败。`unavailable`/`partial` 不等于“没有”，不能把空结果当干净。
 - 远程：`--host <主机>` 支持注册表、任务 XML 与目录清单；进程清单只在本机采集，远程快照把 `processes` 标为 `unavailable`，差异不把“没采到”当成进程消失。RemoteRegistry 未运行时对应面记 `unavailable`，先按 [远程只读取证](references/remote-forensics.md) 处理并恢复启动类型。
 - 快照 JSON 是证据：放案件目录，与证据一起归档；报告引用快照标签、时间和差异文件，不把实时读取当作唯一留档。
+- **目标机无 Python 降级**：本节的快照与差异脚本依赖 Python 3。目标机无 Python 时优先在目标机只读复制原件（注册表导出/快照 JSON 来源、`.pf` 原件、浏览器历史库及其 `-wal` 文件等）到装有 Python 的分析机，用本技能 Python 工具离线运行；确实无法离线运行时，在报告对照表显式标注「快照差异未覆盖（无 Python）」并写明手工核对范围，禁止用凭记忆手写的估算对照冒充快照差异。
 
 ## 2. 复盘与证据判定
 
@@ -118,7 +120,11 @@ Chromium/CEF 日志行首是 `[MMDD/HHMMSS]`，不含年份；锁屏页 URL 里�
 
 按 references/plan-format.md 生成 schemaVersion=1 的 plan.json，绑定计算机、目标用户 SID，填写精确服务/驱动名称、原始 ImagePath、任务动作、注册表键或值、进程路径、文件/目录/快捷方式和允许根目录。WOW6432Node 视图前缀会剥离后检查共享分支，Policies、Clients 等共享区域不能整树删除；其已确认恶意配置使用精确值处置或单独评审的恢复流程。
 
-仅填已证实且获准处置的目标。明确保留项与共享依赖，写入案件状态文件。运行 -DryRun，把日志和计划 SHA256 呈现给用户。正式执行使用同一份文件和 -ApprovedPlanHash；清单修改后重新预览与核对授权。破坏性脚本只接受本清单格式（schemaVersion=1）；PupPattern、GuardNames、residue.json 只是历史接口名，不是执行入口。
+仅填已证实且获准处置的目标。明确保留项与共享依赖，写入案件状态文件 `case-state.md`。`case-state.md` 在 baseline/DryRun 之前建立，每阶段结束与每次手工变更后即更新（不等重启前才写），供跨重启与上下文 compact 交接；compact 后先读 `case-state.md` 与 `last-mutation.json` 再行动。
+
+**多副本与执行源**：同机存在多份 `win-pup-forensics-cleanup` 目录（例如工具包内附旧快照）时，只执行当前受管安装版本（带 `.ops-client-managed` 且版本与发布一致的托管目录），不得因用户给了某个工具包目录路径就直接混用其脚本与参考文档。开工把所用 `SKILL.md` 与全部 `scripts/*.ps1` 的 SHA256 清单及技能版本写入 `case-state.md`；禁止只抽查几个未变化文件就宣称两份副本一致。`verify`/`cleanup`/`unprotect` 运行目录的 `run-started.json` 与 `results.json` 均记录 `scriptSha256`（脚本自身 SHA256）与 `skillVersion`。
+
+运行 -DryRun，把日志和计划 SHA256 呈现给用户（已有明确授权覆盖清单时，把清单摘要、保留项与哈希记入 `case-state.md` 并在报告中回显即满足呈现要求，不必逐步打断）。正式执行使用同一份文件和 `-ApprovedPlanHash`；清单修改后重新预览与核对授权。调用处置/复核脚本统一用 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File <脚本>`，不要用 `-Command "& script ...; exit $LASTEXITCODE"` 包装（脚本内未捕获终止异常会因 `$LASTEXITCODE` 为空而变成退出码 0）。判读运行目录必须检查 `results.json` 的 `completed` 字段：无 `results.json` 或 `completed != true`（旧版无该字段时无 `Results: ` 收尾行）一律判为运行中断/未完成，先排查原因再决定幂等续跑（完整契约见 [清单格式与运行方法](references/plan-format.md)）。破坏性脚本只接受本清单格式（schemaVersion=1）；`PupPattern`、`GuardNames`、`residue.json` 只是历史接口名，不是执行入口。
 
 ## 4. 按条件拆自保护、重启与卸载
 
@@ -150,27 +156,27 @@ Chromium/CEF 日志行首是 `[MMDD/HHMMSS]`，不含年份；锁屏页 URL 里�
 
 注册表通用坑（细目见 [安全与执行要点](references/pitfalls.md)）：键名可能带前导/尾随空格（shell 扩展常见），删除前先枚举真实名，不 trim 后拼路径；注册表路径**一律 `-LiteralPath`**，裸 `*` 会被 provider 当通配、`-Recurse` 会连带删同级键；`winreg` 访问掩码必须 `KEY_READ | KEY_WOW64_*`，只传 WOW64 标志会让 `OpenKey` 抛 `[WinError 5]`。
 
-主页与搜索恢复单独手工执行：先导出 HKCU/HKLM 的 Main、SearchScopes 及 32/64 位两视图（Main 含 Start Page、Default_Page_URL 三处一起核对，只改一处会被另两处还原），记录变更前的实际值和生效范围（浏览器、用户配置单元、企业策略），再把值改回变更前的原值并删除推广项。原值不可得时记录缺口并由用户确认替代值，不能把 about:blank 或 Bing 当作通用默认值；策略来自域或管理端时先确认来源，不直接改用户值。脚本不修改浏览器配置。
+主页与搜索恢复单独手工执行：先导出 HKCU/HKLM 的 Main、SearchScopes 及 32/64 位两视图（`Main` 中 `Start Page`、`Default_Page_URL` 与 `Secondary Start Pages` 三处一起核对，只改一处会被另两处还原；**当 `Start Page` 缺失或被删除时 IE 会回退读取 `Default_Page_URL`**，只删 `Start Page` 而不核对 `Default_Page_URL` 可能使主页回落到残留旧地址），记录变更前的实际值和生效范围（浏览器、用户配置单元、企业策略），再把值改回变更前的原值并删除推广项。同时核查 `SearchScopes` 中的推广渠道参数（如百度 `tn=` 渠道号等非默认项）与 IE `Default_Page_URL` 的非 360 推广项（如其他导航站）：先确认归属与是否为预期默认值，再按用户授权处置，不因「非 360」直接略过也不盲删正常搜索项。原值不可得时记录缺口并由用户确认替代值，不能把 about:blank 或 Bing 当作通用默认值；策略来自域或管理端时先确认来源，不直接改用户值。脚本不修改浏览器配置。
 
-默认将删不掉的文件记为错误，不推断原因。只有确认来源、用户同意重启且重启后删除获准时使用 `-ScheduleLockedFiles`。脚本先备份 Session Manager 键，原样保留既有 `PendingFileRenameOperations`（既有条目对其他程序有效，不覆盖、不清空；条目数为奇数时停止并转人工）；每个删除登记为“`\??\` + 源路径”与空目标一对，空目标表示删除；目录也要登记，并按从深到浅追加。写入后立即读回并比较完整列表，只有核验通过的项才记 PENDING 并请求重启，登记失败记 ERROR。重启前把多个批次声明计划的 `paths` 与实际登记的 PENDING 集合做一次离线包含关系审计，确认 0 越界再交用户安排重启（可直接用 `scripts/audit-pending-reboot.py`：读 `results.json` 的 PENDING 项和/或 `--pending-list` 外部路径清单，先用 Windows 路径语义归一化 `..` 段防前缀逃逸，拒绝盘符根/宽泛系统根计划，支持 `--forbid-substring` 保护业务目录；退出码 0 且 `VERDICT = PASS` 才算通过，输入缺失或无 `results.json` 返回 2 不放行）。重启后复核值已清空或不再包含这些项，且文件/目录确实消失；只满足一项仍按残留或登记未完成处理。文件删除不提供自动恢复；重要数据先另行备份。
+默认将删不掉的文件记为错误，不推断原因。只有确认来源、用户同意重启且重启后删除获准时使用 `-ScheduleLockedFiles`。脚本先备份 Session Manager 键，原样保留既有 `PendingFileRenameOperations`（既有条目对其他程序有效，不覆盖、不清空；条目数为奇数时停止并转人工）；每个删除登记为“`\??\` + 源路径”与空目标一对，空目标表示删除；目录也要登记，并按从深到浅追加。写入后立即读回并比较完整列表，只有核验通过的项才记 PENDING 并请求重启，登记失败记 ERROR。重启前把多个批次声明计划的 `paths` 与实际登记的 PENDING 集合做一次离线包含关系审计，确认 0 越界再交用户安排重启（可直接用 `scripts/audit-pending-reboot.py`：读 `results.json` 的 PENDING 项和/或 `--pending-list` 外部路径清单，先用 Windows 路径语义归一化 `..` 段防前缀逃逸，拒绝盘符根/宽泛系统根计划，支持 `--forbid-substring` 保护业务目录；退出码 0 且 `VERDICT = PASS` 才算通过，输入缺失或无 `results.json` 返回 2 不放行）。重启后复核值已清空或不再包含这些项，且文件/目录确实消失；只满足一项仍按残留或登记未完成处理。文件删除不提供自动恢复；重要数据先另行备份。永久删除疑似用户数据目录（如含照片、文档、备份数据的目录）前，必须先把完整相对路径清单落盘到案件目录（不能只留扩展名计数）。归档可疑可执行样本副本到案件目录时使用非可执行扩展名（如 `.exe.bin`）或加密压缩包保存，并登记「非执行文件名 ↔ 原始文件 SHA256」对照，防止误双击运行。任何脚本外的手工删除或注册表修改完成后，必须立即调用 `scripts/register-manual-mutation.ps1`（见第 6 节）刷新 `last-mutation.json` 并更新 `case-state.md`；`results.json` 只读留存，禁止事后手工改写，纠错写独立说明文件。
 
 ## 6. 复核与恢复状态
 
-处置前运行 verify-clean.ps1 -Config '<case>\plan.json' -CaseDir '<case>' -Phase baseline；最终重启后用 -Phase final，作为基线与最终结果。自动检查覆盖清单内精确目标，并枚举全部运行中的服务/驱动核对注册键、原始 ImagePath 与可执行文件（缺失即残留，无法解析即 ERROR）；有 pupPattern 时另做发现扫描，按卸载项、目录、进程、任务、服务与启动值匹配名称/路径，不解析每个运行对象的注册与文件。没有 pupPattern 时发现扫描记 SKIP，复核退出码至少为 2（存在 FAIL/ERROR 时为 1）；发现扫描的命中是候选，仍需按案件证据判断。
+处置前运行 `verify-clean.ps1 -Config '<case>\plan.json' -CaseDir '<case>' -Phase baseline`；最终重启后用 `-Phase final`，作为基线与最终结果。推荐用 `-ReviewFile '<case>\review-record.json'` 传入复核批次与 `manualChecks`（格式与规则见 [清单格式与运行方法](references/plan-format.md)），使已批准 `plan.json` 哈希逐字节不变。自动检查覆盖清单内精确目标，并枚举全部运行中的服务/驱动核对注册键、解析后的可执行文件/ServiceDll（注册表 `ImagePath` 为空回退 CIM `PathName`/内置默认路径，svchost 实例无 `ServiceDll` 回退 `<base>_<hex>` 模板键）：有 pupPattern 时另做发现扫描，按卸载项、目录、进程、任务、服务与启动值匹配名称/路径，不解析每个运行对象的注册与文件。没有 pupPattern 时发现扫描记 SKIP，复核退出码至少为 2（存在 FAIL/ERROR 时为 1）；发现扫描的命中是候选，仍需按案件证据判断。
 
-复核要覆盖“孤儿驱动/僵尸服务”形态：服务状态为 Running 而 \CurrentControlSet\Services 下已无对应注册键，或注册仍在但 ImagePath 指向的文件已不存在。按运行状态枚举服务与驱动后逐一核对注册键、ImagePath 与文件，缺键或路径失效都按残留处理，不能因注册表查不到就判定干净。
+复核要覆盖“孤儿驱动/僵尸服务”形态：服务状态为 Running 而 `\CurrentControlSet\Services` 下已无对应注册键，或注册仍在但解析出的二进制/ServiceDll 指向的文件已不存在——这两种确认情况判 `FAIL`（残留）。正常内置驱动（无 `ImagePath`）与正常每用户模板服务布局不判残留；经全部回退仍无法解析的对象以 `orphan:unknown-services-and-drivers`（`INFO`）单列供人工核查，`INFO` 不计入 `errors`/`skipped`；枚举查询失败记 `ERROR`。需要以基线差集判读时传 `-BaselineVerifyDir <基线 verify 目录或 results.json>`，此时 `orphan:running-services-and-drivers` 仅在出现相对基线新增异常（`NEW problems`）时判 `FAIL`，并输出 `orphan:baseline-new-problems`（`INFO`）列明新增项。关键词发现扫描（`scan:*`）的 PASS 只说明 `pupPattern` 未命中，不排除名单外驱动，复核驱动面仍需核对运行中驱动枚举与签名归属。
 
 远程处置完成后，另开一轮独立复核。执行轮的回读保留为过程证据。复核优先使用已获准的现有查询通道，分别核对服务启动类型、运行状态、SCM 中的服务对象、对应注册表键及落地文件；原样归档查询对象、输出和返回状态。权限拒绝、通道不可用或未执行的项目按对应状态列明，不判为不存在。通道建立与状态码判据见 `win-remote` 的 `references/bootstrap-channels.md`；这是手工复核要求，适用时配合 `verify-clean.ps1` 的基线／最终复核。脚本无法运行时，说明手工覆盖与缺口，不记为脚本 `final PASS`。
 
 如获准使用会创建临时服务或文件的载体，查询与载体改动分别记录。用不会新建同类载体的查询核对其终态；无法核对就列为待复核。只有已经证实需重启完成的项目才写待重启，重启后再核验。
 
-状态：PASS 已核验；FAIL 有残留；ERROR 查询/权限/执行失败；SKIP 未覆盖或缺少手工证据；PENDING 等待重启。处置/复核退出码 0 表示该阶段无错误和待办，1 表示 FAIL/ERROR，2 表示 SKIP/PENDING/待重启。
+状态：`results.json` 中条目状态取 `PASS`（已核验通过）/`NA`（`post-reboot-observation` 明确不适用且有 `reason`，不冒充 PASS）/`FAIL`（有残留）/`ERROR`（查询/权限/执行失败）/`SKIP`（未覆盖或缺少手工证据）/`PENDING`（等待重启），信息说明条目（如 `orphan:unknown-*`、`orphan:baseline-new-problems`）用 `INFO`（不计错误也不计跳过）。处置/复核退出码 0 表示该阶段无错误和待办，1 表示 FAIL/ERROR，2 表示 SKIP/PENDING/待重启；`NA` 不导致退出码 2。另检查顶层 `completed` 字段必须为 `true`（中断目录的 `completed=false` 不是完整复核结果）。
 
-浏览器、COM/BHO、注入/WMI/WinSock、其他用户、重启后的回装观察和保留软件功能检查需要手工证据，写入 manualChecks。每个手工复核的 PASS/FAIL 必须绑定当前 reviewContext.id 和 phase，带有效的 reviewedAt 及案件内非空证据文件；自动检查的 PASS 只证明该查询在声明范围内未命中，不覆盖上述手工面。reviewContext.notBefore 表示本轮复核开始时间，基线与最终复核使用不同批次；外部卸载和最后重启完成后才建立 final 批次。
+浏览器、COM/BHO、注入/WMI/WinSock、其他用户（含 `HKEY_USERS` 下挂载的非 SID 配置单元与 Default 模板）等手工面、重启后的回装观察和保留软件功能检查需要手工证据，写入 `manualChecks`（`review-record.json` 或内嵌 `plan.json`）。每个 `PASS`/`FAIL` 必须绑定当前 `reviewContext.id` 和 `phase`，带真实完成的 `reviewedAt`（不得早于 `notBefore` 与最后登记修改时间，也不得晚于实际运行时间）及案件内非空证据文件；`evidence` 带 `#锚点` 时锚点标题须在文件中存在，且证据文件 `LastWriteTime` 不得晚于 `reviewedAt`（默认容差 0 秒，可用 `-ReviewMtimeToleranceSeconds` 指定明确秒级容差），`results.json` 会记录证据 `evidenceSha256` 与 `evidenceMtime`。`post-reboot-observation` 的 `PASS` 要求当前系统 `LastBootUpTime` 晚于最后修改时间且 `reviewedAt` 不早于 `LastBootUpTime`。确属无需重启且最近一轮登记修改与所引用官方运行均无 `rebootRequired`、无 PENDING 且官方运行已完成（`results.json` 存在并 `completed=true`）时，该检查可填 `status: NA` 并附非空 `reason`（手工 marker 不会掩盖其关联官方运行的中断或重启待办）；没有跨重启观察证据就保留 `SKIP` 并在报告写明未观察，不得凑 PASS。自动检查的 PASS 只证明该查询在声明范围内未命中，不覆盖上述手工面。`reviewContext.notBefore` 表示本轮复核开始时间，基线与最终复核使用不同批次；外部卸载和最后重启（或每次后续手工变更）完成后才建立新的 final 批次。
 
-脚本在修改系统前及处置阶段结束时保存 last-mutation.json；存在该记录时，最终复核只接受不早于它和本轮起点的手工记录。记录缺失说明本案件没有经过脚本处置，需在 case-state.md 说明手工卸载/外部工具过程，否则不得以 final PASS 收尾。旧阶段、旧批次、无效/未来时间、缺失文件都显示 SKIP。文件存在与时间校验不代替内容审阅。更新复核记录后如需再次清理，重新预览变更后的计划哈希。
+脚本在修改前及处置阶段结束时保存 `last-mutation.json`；脚本外的手工/自写步骤变更后调用 `scripts/register-manual-mutation.ps1 -CaseDir '<case>' -Reason '<原因>' [-TargetsSummary '<摘要>'] [-CaseId '<caseId>'] [-PlanHash '<hash>'] [-RebootRequired] [-HasPending]`（无既有 `last-mutation.json` 时 `-CaseId` 必填） 原子更新 `last-mutation.json`（写 `lastChangeKind="manual"`，并追加 `manual-mutations.jsonl`；不改写既有 `results.json`），随后把 final `reviewContext` 切到新批次（`notBefore` 不早于新 `updatedAt`）再复核。存在该记录时，最终复核只接受不早于它和本轮起点的手工记录。记录缺失说明本案件没有经过脚本处置或手工登记，需在 case-state.md 说明手工卸载/外部工具过程并补建复核批次，否则不得以 final PASS 收尾。旧阶段、旧批次、无效/未来时间、缺失文件都显示 SKIP。文件存在与时间校验不代替内容审阅。更新复核记录后如需再次清理，重新预览变更后的计划哈希。
 
-重启前在 case-state.md 保存：当前阶段、计划路径及哈希、目标身份、已确认授权范围、已执行结果目录、错误/待办、重启原因、下一步、保留软件。复核记录引用当前阶段证据，不能把清理前的 PASS 自动沿用到清理后。
+`case-state.md` 从 baseline 前建立并随每阶段/每次手工变更更新，内容含：当前阶段、计划路径及已审阅 SHA256、所用技能版本与 `SKILL.md`/`scripts/*.ps1` 哈希、目标身份、已确认授权范围与保留项、已执行结果目录及 `completed` 状态、手工变更登记记录、错误/待办/未闭环线索、重启原因、下一步、保留软件。复核记录引用当前阶段证据，不能把清理前的 PASS 自动沿用到清理后。
 
 报告只宣称“指定且已核验范围内未发现残留”。FAIL/ERROR/SKIP 未解决时列出未完成事项，不写“彻底清除”。重启后结合登录及已知触发条件观察回装，并检查保留软件功能。
 
@@ -236,7 +242,8 @@ scripts/snapshot-pup-state.py：清理前后状态快照（Python 3 + winreg；�
 scripts/diff-pup-snapshots.py：快照差异与意外变化审计（Python 3，输出 Markdown + JSON）。
 scripts/unprotect.ps1：按清单拆自保护。
 scripts/cleanup-residue.ps1：按清单清残留。
-scripts/verify-clean.ps1：按清单和证据复核。
+scripts/verify-clean.ps1：按清单和证据复核（支持 `-ReviewFile`、`-BaselineVerifyDir`、`-ReviewMtimeToleranceSeconds`）。
+scripts/register-manual-mutation.ps1：登记脚本外手工/例外变更到 `last-mutation.json` 与 `manual-mutations.jsonl`（不改写既有 `results.json`）。
 scripts/common.ps1：清单、路径、备份、身份与结果辅助。
 scripts/prefetch-mam-extract.py：分析机离线解压 `MAM` Prefetch 并提取 `.exe` 路径（支持 `\VOLUME{GUID}` 映射盘符，只读）。
 scripts/audit-pending-reboot.py：重启前审计 `results.json` 的 PENDING 目标或 `--pending-list` 外部路径清单是否全部落在声明计划 `paths` 内（防 `..` 逃逸、宽泛系统根计划与保留目录误删；空/缺失输入返回退出码 2）。

@@ -1,11 +1,11 @@
 # 验证记录
 
-验证日期：2026-12-03。
+验证日期：2026-12-30。
 
 | 环境 | 结果 |
 | --- | --- |
-| Windows PowerShell 5.1.19041.7802（64 位） | 116 / 116 通过，退出码 0（另含 39 条 Python 快照/差异断言） |
-| PowerShell 7.7.0 | 116 / 116 通过，退出码 0（同上） |
+| Windows PowerShell 5.1.19041.7802（64 位） | 141 / 141 通过，退出码 0（含离线 Python 快照/差异与辅助脚本断言） |
+| PowerShell 7.7.1 | 141 / 141 通过，退出码 0（同上） |
 
 入口：`tests/run-tests.ps1`。测试输出位于本机非同步临时目录下的 `win-pup-skill-tests/<run-id>/`，含夹具、模拟脚本、各次输出和 `test-results.json`，不提交个人路径或测试流水。
 
@@ -13,7 +13,9 @@
 
 成功处置链通过 tests/stateful-mocks.ps1 的可变内存状态与调用记录验证，保留生产脚本控制流：服务备份、停用、停止、删除及重启状态；Svchost 成员删除；任务 XML 备份与删除（含清理脚本独立处置、XML 不可解析时阻止）；注册表键及命名/默认值备份删除；精确进程身份和终止；夹具文件删除；重启删除列表保留既有成对操作、追加和写后核验，登记失败不产生 PENDING。失败用例验证服务备份/停止失败、任务导出失败、任务 XML 无效和重启列表写入不一致的处理。
 
-手工复核检查覆盖基线/最终阶段、批次、时间格式、未来时间、缺失证据和最近修改记录；旧阶段或修改前的 PASS 显示 SKIP。证据文件存在不证明内容真实性，仍需内容评审。
+手工复核检查覆盖基线/最终阶段、批次、时间格式、未来时间、缺失证据和最近修改记录；旧阶段或修改前的 PASS 显示 SKIP。证据文件锚点、修改时间与 SHA256 现由 `Assert-CurrentReview` 做一致性校验，结果 `results.json` 记录 `evidenceSha256`/`evidenceMtime`；证据内容真实性仍由人或 agent 审阅。
+
+本轮新增 `tests/review-contract-tests.ps1`（纯 ASCII 合成夹具与 Mock，共 24 个用例）：精确 `App Paths`/`ProgID` 叶键放行与黑名单/容器根/通配符拒绝、`expectedData` 绑定默认值不匹配阻止删除；内置驱动默认路径与 CIM `PathName` 回退、每用户模板 `ServiceDll` 回退（正常布局退出码 0 无 ERROR）、真缺注册键/真缺二进制与 DLL 判 FAIL 退出码 1、`unknown` 以 `INFO` 单列、`-BaselineVerifyDir` 差集 NEW problems 判定与 `results.json` 路径/目录入参；`run-started.json` 字段与脚本 SHA256/技能版本（含 `.ops-client-managed` 读取与 `unknown` 回退）、`transcript` 头记录、`results.json` 增量 `completed=false` 与收尾 `completed=true`、`Test-CaseRunCompleted` 四种新旧中断/完成目录组合；`register-manual-mutation.ps1` 更新 `last-mutation.json`（`lastChangeKind=manual`、`rebootRequired`/`hasPending`）且不改动既有 `results.json`、写审计 JSONL、空 reason 或无 CaseId 拒绝；`NA` 的 reason/范围/重启门控（含手工登记 `rebootRequired` 门控）与退出码 0 不计 skipped、注入 `LastBootTime` 的 `post-reboot` PASS 正反分支、`#锚点` 存在性、mtime 默认容差 0 与显式容差、`-ReviewFile` 解耦保持批准 `plan.json` 哈希不变及 mismatch ERROR；采集器 `finished`/`complete` 分离、错误段 DONE 中 `complete=false` 与准确尾注、`PASS_WITH_ITEM_ERRORS` 状态与续采兼容、PARTIAL 与默认未启用 SKIP 对 `complete` 的影响；独立复核加固用例：双反斜杠空段与 `TypeLib` 等共享容器拒绝、`expectedData` TOCTOU 不匹配阻断、默认驱动 `.sys` 缺失判 FAIL 退出码 1、手工 marker 不掩盖官方运行中断/PENDING/重启待办、无 marker 时最近官方未完成拒绝 NA、普通正文行冒充锚点与空 `#` 拒绝、无证据 NA 含哈希字段、`Get-BinaryPath` 前缀与边界参数化、新格式完成判据与 transcript `Results: ` 结束行、`-PlanHash`/`-CaseId` 显式传参不被覆盖、基线 JSON 损坏记 ERROR 且 `completed=true`、unknown-only 时 exit 0 并提示 INFO。
 
 采集专项夹具覆盖逐段落盘/状态契约/DONE 顺序、续采身份与参数绑定及保留文件哈希、项级错误、预算截断、命名外壳处理器的默认 CLSID、HKCU 覆盖与多视图保留、32 位 BHO 服务器、无需家族正则的 IconHandler 初始发现、外壳菜单命令行原文、无法解析的 CLSID、条目上限与时间预算的停止行为、双视图去重与视图差异保留、类别 GUID 键名优先、未解析 BHO 保留来源视图、不可读类别使该段记 ERROR、解析中途用完预算不报 UNRESOLVED、去重按 Ordinal 精确比较、退出码只返回单个整数并在 DONE 写失败时回写 `complete=false`，以及正确用户 32 位 COM 叶键/共享容器校验。tests/shell-collection-tests.ps1 从 bounded-worker.ps1 提取函数并替换 Open-ShellStore 接缝，只用内存注册表对象；07 段另有一例真实只读运行，确认输出为文本行且在预算内结束。覆盖限制触发时该段必须记 PARTIAL、读错必须让该段记 ERROR，已有夹具断言。原生命令测试实际启动只执行 exit 5/0 的 cmd.exe，验证没有 PowerShell 异常时的退出码错误仍被记录，错误队列在节间清空。
 
