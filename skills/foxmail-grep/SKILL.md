@@ -42,6 +42,8 @@ fg.cmd fetch                # POP3 拉取服务器新邮件进 corpus（只读�
 所有子命令支持 `--json`（置于子命令前）输出结构化 JSON；`--live` 切换实时索引模式（见下）。
 若设备已有 Python 3，也可直接 `python foxgrep.py ...`（等效）。
 
+fork 版补充：`--live` 下 `list/grep` 加 `--has-file` 可只看本地仍有邮件文件的记录；状态 1（已删仅索引）标 `[仅索引]`、状态 2 标 `[异常]`（第 4 字节，0 正常 / 1 仅索引 / 2 异常），JSON 含 `state` 字段；`--live extract` 遇状态 1 直接提示并退出，不再尝试 POP3。
+
 ## Foxmail 6.x 备份扫描（--v6）
 
 ```cmd

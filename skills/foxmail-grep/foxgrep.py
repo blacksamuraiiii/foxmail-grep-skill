@@ -249,7 +249,7 @@ def _split_emails(text):
 def _fxis_string_table(rec):
     """FXIS 定长记录 (0x200) 内的字符串表: 0x2d..0x31 五个 u8 段长
     (from_name, from, to_name, to, subject), 0x33 起为连续 UTF-8 字符串, 之后补零。
-    校验 (补零 + UTF-8) 不通过返回 None, 交回启发式解析 (跨版本安全回退)。"""
+    校验 (补零 + UTF-8 + 不含 NUL) 不通过返回 None, 交回启发式解析 (跨版本安全回退)。"""
     lens = list(rec[0x2d:0x32])
     total = sum(lens)
     if total > 0x200 - 0x33 or rec[0x33 + total:].strip(b'\x00'):
@@ -257,9 +257,12 @@ def _fxis_string_table(rec):
     ss, pos = [], 0x33
     for L in lens:
         try:
-            ss.append(rec[pos:pos + L].decode('utf-8'))
+            s = rec[pos:pos + L].decode('utf-8')
         except UnicodeDecodeError:
             return None
+        if '\x00' in s:
+            return None
+        ss.append(s)
         pos += L
     return ss
 
@@ -294,13 +297,19 @@ def _parse_fxis_mails(path):
         if mid == 0:
             continue
         date = _fxis_recv_date(rec)
+        state = rec[4]  # FXIS 记录状态: 0=正常(本地有文件) 1=已删(仅索引残留) 2=异常(内容不可信)
+        if state == 2:
+            mails[mid] = {'from': '', 'from_name': '', 'to': [], 'subject': '',
+                          'date': date, 'state': state}
+            continue
         ss = _fxis_string_table(rec)
         if ss is not None:
             fn, frm, _tn, to, sub = ss
             addr = frm or fn
             mails[mid] = {'from': addr,
                           'from_name': fn if (frm and fn != frm) else '',
-                          'to': _split_to(to), 'subject': sub, 'date': date}
+                          'to': _split_to(to), 'subject': sub, 'date': date,
+                          'state': state}
             continue
         best = ''
         for r in re.findall(rb'[\x20-\x7e\x80-\xff]{3,}', rec):
@@ -316,7 +325,8 @@ def _parse_fxis_mails(path):
         people, subject = _split_emails(best)
         mails[mid] = {'from': people[0]['addr'] if people else '',
                       'from_name': people[0]['name'] if people else '',
-                      'to': [p['addr'] for p in people[1:]], 'subject': subject, 'date': date}
+                      'to': [p['addr'] for p in people[1:]], 'subject': subject, 'date': date,
+                      'state': state}
     return mails
 
 def _parse_kvls(path):
@@ -958,6 +968,8 @@ def mail_dict(m, with_body=False):
         d['body'] = m.get('body', '')
     if m.get('folder'):
         d['account'], d['folder'] = m['account'], m['folder']
+    if 'state' in m:
+        d['state'] = m['state']  # 0=正常(本地有文件) 1=已删(仅索引) 2=异常
     return d
 
 def _setup_stdout(json_mode):
@@ -981,13 +993,16 @@ def fmt_mail_head(m):
     att = f" [附件x{len(m['attachments'])}]" if m['attachments'] else ''
     fn = f"{m.get('from_name')}<{m['from']}>" if m.get('from_name') else m['from']
     loc = f"  [{m['account']}/{m['folder']}]" if m.get('folder') else ''
-    return f"#{m['id']:<3} {d}  {fn} -> {to}{att}{loc}\n      主题: {m['subject']}"
+    ghost = '  [仅索引]' if m.get('state') == 1 else ('  [异常]' if m.get('state') == 2 else '')
+    return f"#{m['id']:<3} {d}  {fn} -> {to}{att}{loc}{ghost}\n      主题: {m['subject']}"
 
 def main():
     ap = argparse.ArgumentParser(prog='foxgrep')
     ap.add_argument('--json', action='store_true')
     ap.add_argument('--live', action='store_true', help='实时读 Foxmail 索引而非 .eml 语料库')
     ap.add_argument('--v6', metavar='ROOT', help='Foxmail 6.x 模式: 扫描 ROOT/mail/*/ *.BOX (只读, 元数据缓存于 v6cache/)')
+    ap.add_argument('--has-file', action='store_true',
+                    help='list/grep 只保留本地仍有邮件文件的记录（--live 下排除索引里的已删历史）')
     sub = ap.add_subparsers(dest='cmd', required=True)
     sub.add_parser('list')
     g = sub.add_parser('grep'); g.add_argument('pattern'); g.add_argument('-i', action='store_true')
@@ -1011,6 +1026,9 @@ def main():
     if not ms:
         sys.exit('无邮件数据: 请先用 Foxmail 批量导出 .eml 到 corpus/, 或用 --live 读实时索引, 或用 --v6 扫描 6.x 备份')
 
+    if getattr(args, 'has_file', False) and args.cmd in ('list', 'grep'):
+        ms = [m for m in ms if m.get('state') != 1]
+
     if args.cmd == 'list':
         if args.json:
             print(json.dumps([mail_dict(m) for m in ms], ensure_ascii=False, indent=1))
@@ -1031,7 +1049,9 @@ def main():
                     s = max(0, mt.start() - 40)
                     snip = re.sub(r'\s+', ' ', m['body'][s: mt.end() + 40])
                     print(f"      …{snip}…")
-            print(f"\n共 {len(hits)} 封命中")
+            n_ghost = sum(1 for m in hits if m.get('state') == 1)
+            tail = f"（其中仅索引 {n_ghost} 封）" if n_ghost else ''
+            print(f"\n共 {len(hits)} 封命中{tail}")
     elif args.cmd == 'show':
         m = next((m for m in ms if m['id'] == args.mailid), None)
         if not m:
@@ -1058,6 +1078,8 @@ def main():
         m = next((m for m in ms if m['id'] == args.mailid), None)
         if not m:
             sys.exit(f"无此邮件: {args.mailid}")
+        if args.live and m.get('state') == 1:
+            sys.exit(f"#{args.mailid} 仅存在于索引（本地邮件文件已删），附件取不到；不尝试 POP3。")
         if args.live and m.get('_src'):
             m = parse_eml(m['_src'])
             m['id'] = args.mailid
