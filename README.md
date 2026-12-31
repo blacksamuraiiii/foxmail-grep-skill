@@ -1,6 +1,6 @@
-# foxmail-grep
+# foxmail-grep-skill
 
-Foxmail 本地邮件检索工具（只读、免密码、不启动 Foxmail），支持 Foxmail 7.2 / 7.0 / 7.1 / 6.x / 5.x。
+Foxmail 本地邮件检索工具 `foxmail-grep`（只读、免密码、不启动 Foxmail），支持 Foxmail 7.2 / 7.0 / 7.1 / 6.x / 5.x。
 fork 自 [cenglin123/cenglins-skills](https://github.com/cenglin123/cenglins-skills) 的 `skills/foxmail-grep`，本仓只保留这一个技能。
 
 - 用法与原理：`skills/foxmail-grep/README.md`、`skills/foxmail-grep/SKILL.md`
@@ -23,11 +23,11 @@ fork 自 [cenglin123/cenglins-skills](https://github.com/cenglin123/cenglins-ski
 
 ## 安装
 
-CC Switch「Skills → 仓库管理 → 添加仓库」：Owner `blacksamuraiiii`、Name `foxmail-grep`、Branch `master`、Subdirectory `skills`。
+CC Switch「Skills → 仓库管理 → 添加仓库」：Owner `blacksamuraiiii`、Name `foxmail-grep-skill`、Branch `master`、Subdirectory `skills`。
 
 ```powershell
-npx skills add blacksamuraiiii/foxmail-grep --list
-npx skills add blacksamuraiiii/foxmail-grep -g --skill foxmail-grep
+npx skills add blacksamuraiiii/foxmail-grep-skill --list
+npx skills add blacksamuraiiii/foxmail-grep-skill -g --skill foxmail-grep
 ```
 
 ## 技能目录
