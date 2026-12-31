@@ -126,3 +126,18 @@ python scripts/update-readme.py --check
 <!-- skills:end -->
 
 维护者：[cenglin123](https://github.com/cenglin123)
+
+## 本 fork 的 foxmail-grep 修改
+
+基于上游 `cenglin123/cenglins-skills`，只改 `skills/foxmail-grep/foxgrep.py`：
+
+1. **正文分片漏读修复**：`Indexes/msgBody/` 实际按 mid 区间分片（`msgBody/`、`msgBody/1/`、`msgBody/2/` …，片数随邮件量增长），原 `load_live()` 只读顶层一片，导致新邮件正文搜不到。现遍历 `msgBody` 下全部子目录合并。
+2. **文件定位提速**：原 `_mail_file_path()` 逐封 `os.path.isfile()` 探测两种布局，索引含已删历史时（实测 34552 条记录 / 4295 个本地文件）要跑数万次 stat。现一次 `os.scandir` 扫完 `Mails/` 三层建 mid→(路径, 大小) 表，后续查表。
+
+实测（zhaoyang，Foxmail 7.2.25.563，16 GB 库、4295 个本地邮件文件、34552 条索引记录，WSL 读 `/mnt/c`）：
+
+| 项 | 上游 | 本 fork |
+|---|---|---|
+| 正文可搜邮件 | 0 / 4295 | 4008 / 4295 |
+| `--live grep 金陵船厂` | 无正文命中 | 81 封，带正文片段 |
+| `--live grep` 耗时 | 2 分 51 秒～6 分 12 秒 | 首次约 12 秒（建附件归属缓存），之后约 5 秒 |

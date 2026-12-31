@@ -383,16 +383,44 @@ def _parse_attachments(rec_path):
 def _attach_stem(name):
     return name.rsplit('.', 1)[0] if '.' in name else name
 
+_MAIL_FILE_MAP = {}
+
+def _mail_file_map(root):
+    """mid -> (path, size)。一次扫 Mails 目录建表, 替代逐封 isfile/getsize 探测。
+    两种布局都覆盖: 7.2 Mails/<mid>/0/<mid>, 7.0/7.1 扁平 Mails/<b>/<b2>/<mid>, 叶子文件名即 mid。
+    逐封探测在索引条数大(含已删历史)或 /mnt/c 等慢盘上要数分钟; 目录扫描只走 3 层。"""
+    m = _MAIL_FILE_MAP.get(root)
+    if m is not None:
+        return m
+    m = {}
+    base = os.path.join(root, 'Mails')
+    try:
+        for d1 in os.scandir(base):
+            if not d1.is_dir():
+                continue
+            for d2 in os.scandir(d1.path):
+                if not d2.is_dir():
+                    continue
+                for f in os.scandir(d2.path):
+                    if not f.name.isdigit() or not f.is_file():
+                        continue
+                    try:
+                        m[int(f.name)] = (f.path, f.stat().st_size)
+                    except OSError:
+                        continue
+    except OSError:
+        return {}
+    _MAIL_FILE_MAP[root] = m
+    return m
+
 def _mail_file_path(root, mid):
-    """邮件数据文件定位 (尝试两种布局, 不存在返回 None):
-    - 7.2: Mails/<mid>/0/<mid>
-    - 7.0/7.1 扁平: Mails/<mid%32>/((mid//32)%32)/<mid> 两级桶
-    (mid<32 时两布局路径相同。)"""
-    p = os.path.join(root, 'Mails', str(mid), '0', str(mid))
-    if os.path.isfile(p):
-        return p
-    p = os.path.join(root, 'Mails', str(mid % 32), str((mid // 32) % 32), str(mid))
-    return p if os.path.isfile(p) else None
+    """邮件数据文件路径, 不存在返回 None (两种布局见 _mail_file_map)。"""
+    e = _mail_file_map(root).get(mid)
+    return e[0] if e else None
+
+def _mail_file_size(root, mid):
+    e = _mail_file_map(root).get(mid)
+    return e[1] if e else 0
 
 def _build_stem_index(texts, atts):
     """stem -> set(mid): 附件名主干出现在邮件 (主题+正文) 中的全部邮件。
@@ -472,8 +500,7 @@ def _assign_attachments(root, mails, atts):
     import bisect
     sizes = {}
     for mid in mails:
-        p = _mail_file_path(root, mid)
-        sizes[mid] = os.path.getsize(p) if p else 0
+        sizes[mid] = _mail_file_size(root, mid)
     texts = [(mid, (m.get('subject') or '') + m.get('body', '')) for mid, m in mails.items()]
     smap = _build_stem_index(texts, atts)
     # 按 (size, mid) 排序: 回退候选按 slack 升序 = 从 bisect 位置起顺序产出 (惰性, 与原全排序等价)
@@ -538,9 +565,9 @@ def _match_corpus_by_size(root, mails):
         corpus_by_size.setdefault(os.path.getsize(path), []).append(path)
     mails_by_size = {}
     for mid in mails:
-        path = _mail_file_path(root, mid)
-        if path:
-            mails_by_size.setdefault(os.path.getsize(path) - 512, []).append(mid)
+        size = _mail_file_size(root, mid)
+        if size:
+            mails_by_size.setdefault(size - 512, []).append(mid)
     return {mids[0]: corpus_by_size[size][0]
             for size, mids in mails_by_size.items()
             if len(mids) == 1 and len(corpus_by_size.get(size, [])) == 1}
@@ -560,8 +587,12 @@ def load_live():
     root = default_account_root()
     idx = os.path.join(root, 'Indexes')
     mails = _parse_fxis_mails(os.path.join(root, 'Mails', 'Index'))
-    bodies = _parse_bodies(os.path.join(idx, 'msgBody', 'bodytxt_txt.map'),
-                           os.path.join(idx, 'msgBody', 'bodytxt_txt.rec0'))
+    bodies = {}
+    mb = os.path.join(idx, 'msgBody')
+    for d in [mb] + [os.path.join(mb, x) for x in sorted(os.listdir(mb))
+                     if os.path.isdir(os.path.join(mb, x))]:
+        bodies.update(_parse_bodies(os.path.join(d, 'bodytxt_txt.map'),
+                                    os.path.join(d, 'bodytxt_txt.rec0')))
     dates = _parse_dates(os.path.join(idx, 'recvdate.ind'))
     atts = _parse_attachments(os.path.join(idx, 'attach', 'attachInfo.rec0'))
     for mid, m in mails.items():
